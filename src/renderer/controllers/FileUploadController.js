@@ -40,7 +40,8 @@ export class FileUploadController {
         }
 
         // Click to browse
-        EventHandler.addListener(SELECTORS.BROWSE_BTN, 'click', () => {
+        EventHandler.addListener(SELECTORS.BROWSE_BTN, 'click', (event) => {
+            event.stopPropagation();
             this.selectFile();
         });
 
@@ -61,14 +62,21 @@ export class FileUploadController {
             this.appState.setUIState({ dragOver: false });
         });
 
-        EventHandler.addListener(SELECTORS.FILE_UPLOAD, 'drop', (e) => {
+        EventHandler.addListener(SELECTORS.FILE_UPLOAD, 'drop', async (e) => {
             EventHandler.preventDefault(e);
             UIHelpers.removeClass(uploadArea, CSS_CLASSES.DRAGOVER);
             this.appState.setUIState({ dragOver: false });
             
             const files = Array.from(e.dataTransfer.files);
-            if (files.length > 0) {
-                this.handleFileUpload(files[0].path);
+            for (const file of window.studio ? files : files.slice(0, 1)) {
+                try {
+                    const path = window.electronAPI.authorizeDroppedFile
+                        ? await window.electronAPI.authorizeDroppedFile(file)
+                        : file.path;
+                    await this.handleFileUpload(path);
+                } catch (error) {
+                    this.statusController.showError(error.message || 'Failed to open dropped file');
+                }
             }
         });
     }
@@ -81,7 +89,7 @@ export class FileUploadController {
             const result = await window.electronAPI.selectFile();
             
             if (!result.canceled) {
-                await this.handleFileUpload(result.filePath, result.fileInfo);
+                for (const path of result.filePaths || [result.filePath]) await this.handleFileUpload(path);
             }
         } catch (error) {
             console.error('Error selecting file:', error);
@@ -92,20 +100,25 @@ export class FileUploadController {
     /**
      * Handle file upload and processing
      * @param {string} filePath - Path to the uploaded file
-     * @param {Object} fileInfo - Additional file information
      */
-    async handleFileUpload(filePath, fileInfo = null) {
-        if (this.appState.getFileUploadState().isProcessing) return;
+    async handleFileUpload(filePath) {
+        if (window.studio) {
+            if (this.validateFile(filePath)) return window.studio.enqueueFile(filePath);
+            return;
+        }
+        return this.processFile(filePath);
+    }
+
+    async processFile(filePath, processingOptions = window.studioProfiles?.getOptions('upload'), proofread) {
+        if (this.appState.getFileUploadState().isProcessing) {
+            return { success: false, error: 'A file is already being processed' };
+        }
+        if (!this.validateFile(filePath)) return { success: false, error: 'Invalid media file' };
         let operation;
         let unsubscribe;
         try {
-            // Validate file
-            if (!this.validateFile(filePath)) {
-                return;
-            }
-
             operation = this.statusController.beginTranscription();
-            if (!operation) return;
+            if (!operation) return { success: false, error: 'A transcription is already running' };
             // Update states
             this.appState.setFileUploadState({
                 currentFile: filePath,
@@ -114,37 +127,34 @@ export class FileUploadController {
             });
 
             // Update UI
-            this.statusController.updateStatus('Processing file...');
-            this.statusController.showProgress(true);
+            this.statusController.showProgress(true, filePath);
             
             // Set up progress listener
             unsubscribe = window.electronAPI.onTranscriptionProgress((event, progress) => {
-                if (operation.canceled) return;
+                if (!operation || operation.canceled || !this.isCurrentOperation(operation) || !progress?.stage) return;
                 this.statusController.updateTranscriptionProgress(progress);
-                this.appState.setFileUploadState({ progress: progress.percentage || 0 });
+                this.appState.setFileUploadState({ progress: progress.percentage });
             });
 
             // Start transcription
-            const result = await window.electronAPI.transcribeFile(filePath);
-            console.log('🎬 Transcription result from IPC:', result);
+            const result = processingOptions && Object.keys(processingOptions).length > 0
+                ? await window.electronAPI.transcribeFile(filePath, { processingOptions })
+                : await window.electronAPI.transcribeFile(filePath);
 
-            if (!this.isCurrentOperation(operation)) return;
+            if (!this.isCurrentOperation(operation)) return { success: false, canceled: true };
             if (result.canceled) {
                 this.appState.setFileUploadState({ currentFile: null, isProcessing: false, progress: 0 });
                 this.statusController.updateStatus('Transcription stopped');
-                return;
+                return result;
             }
-            if (result.success) {
-                await this.handleTranscriptionSuccess(result);
-            } else {
-                throw new Error(result.error || 'Transcription failed');
-            }
-            
+            if (!result.success) throw new Error(result.error || 'Transcription failed');
+            await this.handleTranscriptionSuccess(result, proofread);
+            return result;
         } catch (error) {
-            if (!this.isCurrentOperation(operation)) return;
+            if (!this.isCurrentOperation(operation)) return { success: false, canceled: true };
             if (operation?.canceled) {
                 this.appState.setFileUploadState({ currentFile: null, isProcessing: false, progress: 0 });
-                return;
+                return { success: false, canceled: true };
             }
             console.error('Error processing file:', error);
             this.statusController.showError(error.message || 'Failed to process file');
@@ -153,6 +163,7 @@ export class FileUploadController {
                 isProcessing: false,
                 progress: 0
             });
+            return { success: false, error: error.message || 'Failed to process file' };
         } finally {
             if (operation) {
                 const uploadState = this.appState.getFileUploadState();
@@ -163,6 +174,7 @@ export class FileUploadController {
                     this.statusController.showProgress(false);
                 }
                 this.statusController.endTranscription(operation);
+                operation = null;
             }
             unsubscribe?.();
         }
@@ -177,8 +189,13 @@ export class FileUploadController {
      * Handle successful transcription
      * @param {Object} result - Transcription result
      */
-    async handleTranscriptionSuccess(result) {
+    async handleTranscriptionSuccess(result, proofread) {
         const partial = result.partial === true || result.status === 'partial';
+        this.appState.setFileUploadState({ currentFile: null, isProcessing: false, progress: 100 });
+        if (window.studio && result.historyId) {
+            await window.studio.completed(result.historyId, 'upload', { proofread });
+            return;
+        }
         // Update transcription state
         this.appState.setTranscriptionState({
             originalText: result.text,
@@ -194,13 +211,6 @@ export class FileUploadController {
             resumeId: result.resumeId || null,
             audioDurationSeconds: result.audioDurationSeconds ?? null,
             processingDurationMs: result.processingDurationMs ?? null
-        });
-
-        // Update file upload state
-        this.appState.setFileUploadState({
-            currentFile: null,
-            isProcessing: false,
-            progress: 100
         });
 
         // Show transcription result
@@ -223,12 +233,6 @@ export class FileUploadController {
      * @param {string} audioFilePath - Path to the source audio file (optional)
      */
     async showTranscriptionResult(text, segments = null, audioFilePath = null) {
-        console.log('🎬 showTranscriptionResult called with:', { 
-            textLength: text?.length, 
-            segmentsCount: segments?.length,
-            segments: segments 
-        });
-        
         const transcriptionController = window.whisperApp?.controllers?.transcription;
         if (!transcriptionController) {
             throw new Error('Transcription controller is not available');
@@ -252,21 +256,16 @@ export class FileUploadController {
      * @param {Array} segments - Array of segment objects with start, end, and text
      */
     async renderTimestampedSegments(segments) {
-        console.log('🎬 Rendering timestamped segments:', segments);
-        
         const container = UIHelpers.getElementById('transcription-segments');
         if (!container) {
             console.error('🎬 ERROR: transcription-segments container not found!');
             return;
         }
         
-        console.log('🎬 Container found, clearing content');
         UIHelpers.setHTML(container, '');
         
         // Group segments into paragraphs based on pauses or content breaks
-        console.log('🎬 Grouping segments into paragraphs...');
         const paragraphs = this.groupSegmentsIntoParagraphs(segments);
-        console.log('🎬 Grouped into', paragraphs.length, 'paragraphs');
         
         paragraphs.forEach((paragraph, paragraphIndex) => {
             paragraph.forEach((segment, segmentIndex) => {
@@ -316,8 +315,6 @@ export class FileUploadController {
                 container.appendChild(breakDiv);
             }
         });
-        
-        console.log('🎬 Rendered', segments.length, 'segments in', paragraphs.length, 'paragraphs');
     }
 
     /**
@@ -329,8 +326,6 @@ export class FileUploadController {
         
         UIHelpers.hide(transcriptionText);
         UIHelpers.show(transcriptionSegments);
-        
-        console.log('🎬 Switched to timestamped view');
     }
 
     /**
@@ -342,8 +337,6 @@ export class FileUploadController {
         
         UIHelpers.show(transcriptionText);
         UIHelpers.hide(transcriptionSegments);
-        
-        console.log('🎬 Switched to plain text view');
     }
 
     /**
@@ -352,7 +345,7 @@ export class FileUploadController {
      * @returns {boolean} True if valid
      */
     validateFile(filePath) {
-        if (!filePath) {
+        if (typeof filePath !== 'string' || !filePath) {
             this.statusController.showError('No file selected');
             return false;
         }
@@ -456,10 +449,6 @@ export class FileUploadController {
             }
         }
 
-        if (data.progress !== undefined) {
-            // Update progress bar if available
-            this.statusController.updateProgressBar('.progress-bar', data.progress);
-        }
     }
 
     /**
@@ -491,6 +480,5 @@ export class FileUploadController {
      */
     destroy() {
         this.reset();
-        console.log('FileUploadController destroyed');
     }
 }

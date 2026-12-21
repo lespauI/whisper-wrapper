@@ -2,7 +2,7 @@ const { Menu, shell, app, dialog } = require('electron');
 
 const isMac = process.platform === 'darwin';
 
-const template = [
+module.exports = control => Menu.buildFromTemplate([
     // App menu (macOS)
     ...(isMac ? [{
         label: app.getName(),
@@ -12,9 +12,7 @@ const template = [
             {
                 label: 'Preferences...',
                 accelerator: 'Cmd+,',
-                click: () => {
-                    // TODO: Open preferences window
-                }
+                click: () => control('settings')
             },
             { type: 'separator' },
             { role: 'services' },
@@ -34,32 +32,24 @@ const template = [
             {
                 label: 'Open Audio File...',
                 accelerator: 'CmdOrCtrl+O',
-                click: () => {
-                    // TODO: Trigger file open dialog
-                }
+                click: () => control('open')
             },
             { type: 'separator' },
             {
                 label: 'Save Transcription...',
                 accelerator: 'CmdOrCtrl+S',
-                click: () => {
-                    // TODO: Save current transcription
-                }
+                click: () => control('save')
             },
             {
                 label: 'Export As...',
                 submenu: [
                     {
                         label: 'Text File (.txt)',
-                        click: () => {
-                            // TODO: Export as text
-                        }
+                        click: () => control('txt')
                     },
                     {
                         label: 'Markdown (.md)',
-                        click: () => {
-                            // TODO: Export as markdown
-                        }
+                        click: () => control('md')
                     }
                 ]
             },
@@ -105,23 +95,17 @@ const template = [
             {
                 label: 'Start Recording',
                 accelerator: 'CmdOrCtrl+R',
-                click: () => {
-                    // TODO: Start recording
-                }
+                click: () => control('start')
             },
             {
                 label: 'Stop Recording',
                 accelerator: 'CmdOrCtrl+Shift+R',
-                click: () => {
-                    // TODO: Stop recording
-                }
+                click: () => control('stop')
             },
             { type: 'separator' },
             {
                 label: 'Recording Settings...',
-                click: () => {
-                    // TODO: Open recording settings
-                }
+                click: () => control('record-settings')
             }
         ]
     },
@@ -130,8 +114,8 @@ const template = [
     {
         label: 'View',
         submenu: [
-            { role: 'reload' },
-            { role: 'forceReload' },
+            { role: 'reload', accelerator: 'CmdOrCtrl+Alt+R' },
+            { role: 'forceReload', accelerator: 'CmdOrCtrl+Shift+Alt+R' },
             { role: 'toggleDevTools' },
             { type: 'separator' },
             { role: 'resetZoom' },
@@ -187,6 +171,4 @@ const template = [
             }
         ]
     }
-];
-
-module.exports = Menu.buildFromTemplate(template);
+]);

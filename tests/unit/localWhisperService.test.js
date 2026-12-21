@@ -699,6 +699,14 @@ describe('LocalWhisperService', () => {
             expect(result[0].text).toBe('Test');
         });
 
+        it('keeps damaged segment data safe for the timeline', () => {
+            const raw = [null, { offsets: { from: -1 }, text: 17 }];
+            expect(service.normalizeSegments(raw)).toEqual([
+                { start: 0, end: 0, text: '' },
+                { start: 0, end: 0, text: '' }
+            ]);
+        });
+
         it('should handle unknown segment format with fallback', () => {
             const raw = [{ unknownField: 'x', text: 'Fallback text' }];
             const result = service.normalizeSegments(raw);

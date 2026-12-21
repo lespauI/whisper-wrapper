@@ -223,3 +223,7 @@ Agents append new rules here after user corrections to prevent recurring mistake
 - **Rule:** The exact constraint to apply going forward.
 - **Example:** (optional) Before/after code snippet.
 ```
+
+### [2026-12-21] — Preserve meaning during transcript proofreading
+- **Context** — Exact word matching in Studio prevented corrections of speech recognition errors.
+- **Rule** — Allow context-supported corrections such as «созвонимся в тимс» → «созвонимся в Teams». Check the meaning and facts of lexical changes and keep the original version.

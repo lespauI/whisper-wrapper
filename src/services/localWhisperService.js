@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { randomBytes } = require('crypto');
+const { readWhisperProgress } = require('./whisper-progress');
 const { MultilingualWhisperService } = require('./multilingualWhisperService');
 
 /**
@@ -129,7 +130,7 @@ class LocalWhisperService {
         try {
             await this.convertAudioToWav(filePath, audioFilePath, options.signal);
             const wav = fs.readFileSync(audioFilePath);
-            const settings = { signal: options.signal, binary: this.whisperServerPath,
+            const settings = { signal: options.signal, binary: this.whisperServerPath, onProgress: options.onProgress,
                 modelPath: this.findModelPath(workerOptions.model),
                 tinyModelPath: this.findModelPath('tiny'), options: workerOptions };
             try {
@@ -558,7 +559,7 @@ class LocalWhisperService {
      * @returns {boolean}
      */
     isSupportedAudioFile(filePath) {
-        const supportedExtensions = ['.wav', '.mp3', '.flac', '.ogg', '.m4a', '.aac'];
+        const supportedExtensions = ['.wav', '.mp3', '.flac', '.ogg', '.m4a', '.aac', '.audio'];
         const ext = path.extname(filePath).toLowerCase();
         return supportedExtensions.includes(ext);
     }
@@ -581,7 +582,6 @@ class LocalWhisperService {
     async runTranscriptionFile(filePath, options = {}) {
         console.log('🎤 LocalWhisperService: Starting transcription...');
         console.log(`📁 Input file: ${filePath}`);
-        console.log('⚙️ Options:', options);
         
         if (!this.isAvailable()) {
             console.log('❌ LocalWhisperService: whisper.cpp is not available');
@@ -700,13 +700,6 @@ class LocalWhisperService {
         console.log(`🧵 Threads: ${threads}`);
         console.log(`🔄 Use initial prompt: ${useInitialPrompt}`);
         
-        // Log initial prompt if set and enabled
-        if (effectiveInitialPrompt) {
-            console.log(`🔤 Using initial prompt (${effectiveInitialPrompt.length} chars): "${effectiveInitialPrompt.substring(0, 50)}${effectiveInitialPrompt.length > 50 ? '...' : ''}"`);
-        } else {
-            console.log(`🔤 Initial prompt is ${initialPrompt ? 'provided but disabled' : 'not provided'}`);
-        }
-
         // Find model file
         const modelPath = this.findModelPath(model);
         if (!modelPath) {
@@ -751,7 +744,6 @@ class LocalWhisperService {
             if (sanitizedPrompt.length > 0) {
                 // Use correct whisper.cpp prompt format: --prompt followed by the text
                 args.push('--prompt', sanitizedPrompt);
-                console.log(`📝 Using sanitized context prompt (${sanitizedPrompt.length} chars): "${sanitizedPrompt.substring(0, 100)}..."`);
             } else {
                 console.log('⚠️ Context prompt was empty after sanitization, skipping');
             }
@@ -773,40 +765,12 @@ class LocalWhisperService {
         }
 
         // Add other options
-        args.push('-np'); // No progress output to stderr
+        args.push('-np');
+        if (options.onProgress) args.push('-pp');
 
         console.log('🚀 LocalWhisperService: Executing whisper.cpp command:');
         console.log(`   Command: ${this.whisperPath}`);
         
-        // Display arguments properly with quotes where needed for clarity
-        const quotedArgs = args.map(arg => {
-            // Quote arguments that contain spaces for display clarity
-            return arg.includes(' ') ? `"${arg}"` : arg;
-        });
-        console.log(`   Args: ${quotedArgs.join(' ')}`);
-        console.log(`   Full command: ${this.whisperPath} ${quotedArgs.join(' ')}`);
-        
-        // Log argument array for debugging
-        console.log('   Argument array:', args);
-
-        // Validate argument structure
-        const promptIndex = args.indexOf('--prompt');
-        if (promptIndex !== -1) {
-            if (promptIndex + 1 >= args.length) {
-                throw new Error('--prompt flag found but no prompt text provided');
-            }
-            const promptText = args[promptIndex + 1];
-            console.log(`✅ Prompt validation: Found "--prompt" at index ${promptIndex}, text: "${promptText.substring(0, 50)}..."`);
-            
-            // Ensure the next argument after prompt text is a flag (starts with -)
-            if (promptIndex + 2 < args.length) {
-                const nextArg = args[promptIndex + 2];
-                if (!nextArg.startsWith('-')) {
-                    console.warn(`⚠️ Warning: Argument after prompt "${nextArg}" doesn't look like a flag`);
-                }
-            }
-        }
-
         // Validate all numeric arguments to prevent stoi errors
         for (let i = 0; i < args.length; i++) {
             if (args[i] === '-t' && i + 1 < args.length) {
@@ -832,13 +796,15 @@ class LocalWhisperService {
             whisperProcess.stdout.on('data', (data) => {
                 const chunk = data.toString();
                 stdout += chunk;
-                console.log('📤 STDOUT:', chunk.trim());
             });
 
+            if (options.onProgress) {
+                options.onProgress(0, 'decode');
+                whisperProcess.stderr.on('data', readWhisperProgress(options.onProgress));
+            }
             whisperProcess.stderr.on('data', (data) => {
                 const chunk = data.toString();
                 stderr += chunk;
-                console.log('📥 STDERR:', chunk.trim());
             });
 
             whisperProcess.on('close', (code) => {
@@ -859,14 +825,6 @@ class LocalWhisperService {
                         if (fs.existsSync(jsonOutputFile)) {
                             console.log('📄 JSON output file found, parsing...');
                             const result = JSON.parse(fs.readFileSync(jsonOutputFile, 'utf8'));
-                            console.log('📊 Parsed JSON result:', {
-                                transcriptionSegments: result.transcription?.length || 0,
-                                hasTranscription: !!result.transcription,
-                                firstSegment: result.transcription?.[0],
-                                resultKeys: Object.keys(result),
-                                fullResult: result
-                            });
-                            
                             // Clean up temp file
                             fs.unlinkSync(jsonOutputFile);
                             console.log('🗑️ Cleaned up temp file');
@@ -878,9 +836,6 @@ class LocalWhisperService {
                             // Check for segments in different possible properties
                             const rawSegments = result.transcription || result.segments || [];
                             console.log('🎬 Found segments:', rawSegments.length, 'segments');
-                            if (rawSegments.length > 0) {
-                                console.log('🎬 First segment structure:', rawSegments[0]);
-                            }
 
                             // Normalize segments to expected format
                             const normalizedSegments = this.normalizeSegments(rawSegments);
@@ -888,9 +843,6 @@ class LocalWhisperService {
                                 ? normalizedSegments : this.removeDecoderLoops(normalizedSegments);
                             const text = segments.map(segment => segment.text).join(' ').trim();
                             console.log('🎬 Normalized segments:', segments.length, 'segments');
-                            if (segments.length > 0) {
-                                console.log('🎬 First normalized segment:', segments[0]);
-                            }
 
                             const finalResult = {
                                 success: true,
@@ -914,7 +866,6 @@ class LocalWhisperService {
                             console.log('⚠️ JSON output file not found, using fallback text extraction');
                             // Fallback: extract text from stdout
                             const text = this.extractTextFromOutput(stdout);
-                            console.log(`📝 Fallback extracted text: ${text}`);
                             
                             const fallbackResult = {
                                 success: true,
@@ -934,22 +885,16 @@ class LocalWhisperService {
                             resolve(fallbackResult);
                         }
                     } catch (error) {
-                        console.log('❌ LocalWhisperService: Failed to parse output:', error.message);
-                        console.log('📄 STDOUT:', stdout);
-                        console.log('📄 STDERR:', stderr);
-                        
                         // Clean up extracted audio file if needed
                         if (needsCleanup && fs.existsSync(audioFilePath)) {
                             console.log('🗑️ LocalWhisperService: Cleaning up extracted audio file');
                             fs.unlinkSync(audioFilePath);
                         }
                         
-                        reject(new Error(`Failed to parse whisper.cpp output: ${error.message}`));
+                        reject(new Error('Failed to parse whisper.cpp output', { cause: error }));
                     }
                 } else if (code === 0 && hasErrorMessages) {
                     console.log('❌ LocalWhisperService: whisper.cpp process returned success code but stderr contains errors');
-                    console.log('📄 STDERR:', stderr);
-                    console.log('📄 STDOUT:', stdout);
                     
                     const isGpuError = useGpu && (
                         stderr.includes('failed to init') ||
@@ -973,13 +918,9 @@ class LocalWhisperService {
                         return;
                     }
                     
-                    const errorLine = stderr.split('\n').find(line => line.includes('error:')) || stderr;
-                    reject(new Error(`whisper.cpp failed: ${errorLine}`));
+                    reject(new Error('whisper.cpp reported a decoding error'));
                 } else {
                     console.log(`❌ LocalWhisperService: whisper.cpp failed with code ${code}`);
-                    console.log('📄 STDERR:', stderr);
-                    console.log('📄 STDOUT:', stdout);
-                    console.log('🔧 Command executed:', `${this.whisperPath} ${args.join(' ')}`);
                     
                     // Clean up extracted audio file if needed
                     if (needsCleanup && fs.existsSync(audioFilePath)) {
@@ -1005,7 +946,7 @@ class LocalWhisperService {
                     }
                     
                     // Provide more specific error messages for common issues
-                    let errorMessage = `whisper.cpp failed with code ${code}: ${stderr}`;
+                    let errorMessage = `whisper.cpp failed with code ${code}`;
                     if (stderr.includes('stoi: no conversion')) {
                         errorMessage += '\n🔍 This error suggests a parameter parsing issue. Check for special characters in prompts or invalid numeric values.';
                     }
@@ -1344,58 +1285,20 @@ class LocalWhisperService {
      * @returns {Array} Normalized segments with start/end properties in seconds
      */
     normalizeSegments(rawSegments) {
-        if (!Array.isArray(rawSegments)) {
-            console.warn('🎬 normalizeSegments: Input is not an array:', rawSegments);
-            return [];
-        }
-
-        return rawSegments.map((segment, index) => {
-            try {
-                // Handle different possible segment formats
-                let start = 0;
-                let end = 0;
-                let text = '';
-
-                if (segment.offsets) {
-                    // Whisper.cpp format: offsets in milliseconds
-                    start = segment.offsets.from / 1000; // Convert ms to seconds
-                    end = segment.offsets.to / 1000;     // Convert ms to seconds
-                    text = segment.text || '';
-                } else if (segment.timestamps) {
-                    // Alternative format: parse timestamp strings
-                    start = this.parseTimestampString(segment.timestamps.from);
-                    end = this.parseTimestampString(segment.timestamps.to);
-                    text = segment.text || '';
-                } else if (typeof segment.start === 'number' && typeof segment.end === 'number') {
-                    // Already in expected format
-                    start = segment.start;
-                    end = segment.end;
-                    text = segment.text || '';
-                } else {
-                    console.warn(`🎬 normalizeSegments: Unknown segment format at index ${index}:`, segment);
-                    // Fallback: try to extract what we can
-                    start = segment.start || 0;
-                    end = segment.end || 0;
-                    text = segment.text || '';
-                }
-
-                const normalizedSegment = {
-                    start: start,
-                    end: end,
-                    text: text.trim()
-                };
-
-                console.log(`🎬 Segment ${index}: ${start}s - ${end}s: "${text.trim().substring(0, 50)}..."`);
-                return normalizedSegment;
-
-            } catch (error) {
-                console.error(`🎬 Error normalizing segment ${index}:`, error, segment);
-                return {
-                    start: 0,
-                    end: 0,
-                    text: segment.text || ''
-                };
+        if (!Array.isArray(rawSegments)) return [];
+        const seconds = value => Number.isFinite(value) ? Math.max(0, value) : 0;
+        return rawSegments.map(segment => {
+            const text = typeof segment?.text === 'string' ? segment.text.trim() : '';
+            let start = segment?.start;
+            let end = segment?.end;
+            if (segment?.offsets) {
+                start = segment.offsets.from / 1000;
+                end = segment.offsets.to / 1000;
+            } else if (segment?.timestamps) {
+                start = this.parseTimestampString(segment.timestamps.from);
+                end = this.parseTimestampString(segment.timestamps.to);
             }
+            return { start: seconds(start), end: seconds(end), text };
         });
     }
 

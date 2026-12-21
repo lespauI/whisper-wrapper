@@ -40,6 +40,7 @@
     "start:electron": "electron .",
     "start:e2e": "node scripts/start-e2e.js",
     "start:e2e:quick": "bash scripts/quick-e2e.sh",
+    "start:studio": "npm run build:renderer && NODE_ENV=production WHISPER_STUDIO=1 electron . --user-data-dir=\"$HOME/Library/Application Support/Whisper Studio\"",
     "start:prod": "npm run build:renderer && NODE_ENV=production npm run start:electron",
     "build": "npm run build:renderer && npm run build:electron",
     "build:renderer": "node scripts/build-renderer.js",

@@ -238,11 +238,84 @@ describe('Codex library', () => {
         expect((await service.models()).configured).toBe('user-model');
     });
 
-    it('summarizes the selected full transcript, preserving the title and labels', async () => {
-        runCodex.mockResolvedValue('Итог');
+    it('generates the meeting title and summary in one request while preserving labels', async () => {
+        record.entry.title = 'Transcription 01/02/2026';
+        runCodex.mockResolvedValue(JSON.stringify({ title: 'Проверка релиза в четверг', summary: 'Нужен тест.', labels: ['unexpected'] }));
+        const result = await service.summarize('tx');
+        expect(result).toMatchObject({ title: 'Проверка релиза в четверг', labels: ['keep'], summary: 'Нужен тест.' });
+        expect(runCodex).toHaveBeenCalledTimes(1);
+        expect(runCodex).toHaveBeenCalledWith(expect.stringContaining(record.text), expect.objectContaining({ quick: true }));
+        expect(service.store.saveCallResult).toHaveBeenCalledTimes(1);
+    });
+
+    it('previews the context instructions and keeps the full multi-topic summary for a partial call', async () => {
+        record.entry.status = 'partial';
+        const prompt = await service.preview('tx', 'summarize');
+        expect(prompt).not.toContain('at most 5 short lines');
+        expect(prompt).toContain('why it matters');
+        expect(prompt).toContain('decisions from proposals');
+        expect(prompt).toContain('transcript is incomplete');
+        const summary = [
+            'Часть разговора пропущена.',
+            'На стенде произошёл сбой. Предложили сменить стенд, решение ещё не приняли.',
+            '',
+            'Договорённости',
+            '• Релиз зависит от результата повторной проверки.',
+            '',
+            'Следующие шаги',
+            '• Лена повторит тест в четверг после обновления.'
+        ].join('\n');
+        runCodex.mockResolvedValue(JSON.stringify({ title: 'Проверка релиза после обновления', summary }));
+        const result = await service.summarize('tx');
+        expect(runCodex).toHaveBeenCalledWith(prompt, expect.objectContaining({ quick: true }));
+        expect(result.summary).toBe(summary);
+    });
+
+    it.each([true, false])('keeps agreements and action items optional, titleEdited=%s', async titleEdited => {
+        record.entry.titleEdited = titleEdited;
+        record.text = 'Может, поменяем стенд? Пока не решили.';
+        const prompt = await service.preview('tx', 'summarize');
+        expect(prompt).toContain('Договорённости');
+        expect(prompt).toContain('Следующие шаги');
+        expect(prompt).toContain('Omit each empty section');
+        expect(prompt).toContain('unaccepted requests');
+        const summary = 'Смену стенда предложили, решение пока не принято.';
+        runCodex.mockResolvedValue(JSON.stringify({ title: 'Вопрос о смене стенда', summary }));
+        const result = await service.summarize('tx');
+        expect(runCodex).toHaveBeenCalledWith(prompt, expect.objectContaining({ quick: true }));
+        expect(result.summary).toBe(summary);
+    });
+
+    it('summarizes the selected full transcript, preserving the manual title and labels', async () => {
+        record.entry.titleEdited = true;
+        const prompt = await service.preview('tx', 'summarize');
+        expect(prompt).toContain('one string field "summary"');
+        runCodex.mockResolvedValue(JSON.stringify({ title: 'Ignored', summary: 'Итог' }));
         const result = await service.summarize('tx');
         expect(result).toMatchObject({ title: 'Manual title', labels: ['keep'], summary: 'Итог' });
-        expect(runCodex).toHaveBeenCalledWith(expect.stringContaining(record.text), expect.objectContaining({ quick: true }));
+        expect(runCodex).toHaveBeenCalledWith(prompt, expect.objectContaining({ quick: true }));
+    });
+
+    it('preserves a title edited while Codex was running', async () => {
+        runCodex.mockImplementation(async () => {
+            record.entry.title = 'Моя правка';
+            record.entry.titleEdited = true;
+            return JSON.stringify({ title: 'Авто', summary: 'Итог' });
+        });
+        expect(await service.summarize('tx')).toMatchObject({ title: 'Моя правка', summary: 'Итог' });
+    });
+
+    it.each([
+        'invalid JSON',
+        JSON.stringify({ summary: 'Summary' }),
+        JSON.stringify({ title: '   ', summary: 'Summary' }),
+        JSON.stringify({ title: 'First\nSecond', summary: 'Summary' }),
+        JSON.stringify({ title: 'x'.repeat(101), summary: 'Summary' }),
+        JSON.stringify({ title: 'Title', summary: '' })
+    ])('leaves the call unchanged on invalid Codex output %s', async output => {
+        runCodex.mockResolvedValue(output);
+        await expect(service.summarize('tx')).rejects.toThrow('Nothing was saved.');
+        expect(service.store.saveCallResult).not.toHaveBeenCalled();
     });
 
     it('applies the verified source and meeting together then indexes once', async () => {
@@ -282,7 +355,9 @@ describe('Codex library', () => {
         expect(knowledge).toContain('Monday');
         expect(runCodex).not.toHaveBeenCalled();
         expect(service.kb.mock.calls).toEqual([['domains']]);
-        runCodex.mockResolvedValueOnce('Summary').mockResolvedValueOnce(JSON.stringify(draft));
+        expect(summary).toContain('two string fields "title" and "summary"');
+        runCodex.mockResolvedValueOnce(JSON.stringify({ title: 'Release review', summary: 'Summary' }))
+            .mockResolvedValueOnce(JSON.stringify(draft));
         await service.summarize('tx', 'fast');
         await service.save('tx', 'work', 'Monday', 'deep');
         expect(runCodex).toHaveBeenNthCalledWith(1, summary, { model: 'fast', quick: true });

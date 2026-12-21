@@ -30,6 +30,14 @@ describe('Recording Auto-Save Integration', () => {
     let ipcHandlers;
     let tempDir;
     let recordingsDir;
+    const webContents = { id: 1, mainFrame: {} };
+    const mockEvent = { sender: webContents, senderFrame: webContents.mainFrame };
+
+    async function startSession(event) {
+        const { sessionId } = await ipcHandlers.handleStartRecordingChunkSession(event);
+        expect(sessionId).toBeDefined();
+        return sessionId;
+    }
 
     beforeAll(() => {
         // Create a real temporary directory for integration tests
@@ -66,9 +74,10 @@ describe('Recording Auto-Save Integration', () => {
             return tempDir; // Use tempDir for all paths to avoid permission issues
         });
 
+        jest.doMock('../../src/config', () => ({ getAIRefinementSettings: () => ({ enabled: false }), get: key => key === 'app.dataDirectory' ? tempDir : undefined }));
         // Import and create IPC handlers
         IPCHandlers = require('../../src/main/ipcHandlers');
-        ipcHandlers = new IPCHandlers();
+        ipcHandlers = new IPCHandlers({ webContents });
     });
 
     afterEach(() => {
@@ -77,8 +86,7 @@ describe('Recording Auto-Save Integration', () => {
 
     describe('Complete Auto-Save Workflow', () => {
         test('should save, load, and delete recording chunks', async () => {
-            const mockEvent = {};
-            const sessionId = 'recording_1234567890_abcdef';
+            const sessionId = await startSession(mockEvent);
             
             // Create test audio data
             const chunk1Data = Buffer.from('audio chunk 1 data');
@@ -141,15 +149,14 @@ describe('Recording Auto-Save Integration', () => {
             expect(fs.existsSync(save3.filePath)).toBe(false);
             
             // Verify no chunks found after deletion
-            const foundAfterDelete = await ipcHandlers.handleFindRecordingChunks(mockEvent, sessionId);
-            expect(foundAfterDelete).toHaveLength(0);
+            await expect(ipcHandlers.handleFindRecordingChunks(mockEvent, sessionId)).resolves.toHaveLength(0);
+            expect(fs.readdirSync(recordingsDir).some(name => name.startsWith(sessionId))).toBe(false);
         });
 
         test('should handle multiple concurrent sessions', async () => {
-            const mockEvent = {};
-            const session1 = 'recording_111_aaa';
-            const session2 = 'recording_222_bbb';
-            const session3 = 'recording_333_ccc';
+            const session1 = await startSession(mockEvent);
+            const session2 = await startSession(mockEvent);
+            const session3 = await startSession(mockEvent);
             
             // Save chunks for multiple sessions concurrently
             const savePromises = [
@@ -180,14 +187,9 @@ describe('Recording Auto-Save Integration', () => {
         });
 
         test('should handle orphaned chunk discovery', async () => {
-            const mockEvent = {};
             
             // Create orphaned chunks from different sessions
-            const orphanedSessions = [
-                'recording_1111_aaaa',
-                'recording_2222_bbbb',
-                'recording_3333_cccc'
-            ];
+            const orphanedSessions = await Promise.all(Array.from({ length: 3 }, () => startSession(mockEvent)));
             
             // Save chunks for each session
             for (let i = 0; i < orphanedSessions.length; i++) {
@@ -202,6 +204,7 @@ describe('Recording Auto-Save Integration', () => {
             }
             
             // Find all orphaned chunks
+            ipcHandlers = new IPCHandlers({ webContents });
             const allChunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, 'recording_');
             expect(allChunks).toHaveLength(9); // 3 sessions × 3 chunks each
             
@@ -218,8 +221,7 @@ describe('Recording Auto-Save Integration', () => {
         });
 
         test('should handle large audio chunks', async () => {
-            const mockEvent = {};
-            const sessionId = 'recording_large_test';
+            const sessionId = await startSession(mockEvent);
             
             // Create large audio data (1MB)
             const largeChunk = Buffer.alloc(1024 * 1024, 'a');
@@ -243,8 +245,7 @@ describe('Recording Auto-Save Integration', () => {
         });
 
         test('should handle chunk recovery after simulated crash', async () => {
-            const mockEvent = {};
-            const sessionId = 'recording_crash_test_123';
+            const sessionId = await startSession(mockEvent);
             
             // Simulate recording session that was interrupted
             const chunks = [
@@ -266,6 +267,8 @@ describe('Recording Auto-Save Integration', () => {
             }
             
             // Simulate app restart - find orphaned chunks
+            ipcHandlers = new IPCHandlers({ webContents });
+            await ipcHandlers.handleFindRecordingChunks(mockEvent, 'recording_');
             const recoveredChunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, sessionId);
             expect(recoveredChunks).toHaveLength(4);
             
@@ -288,37 +291,26 @@ describe('Recording Auto-Save Integration', () => {
             }
             
             // Verify cleanup
-            const remainingChunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, sessionId);
-            expect(remainingChunks).toHaveLength(0);
+            await expect(ipcHandlers.handleFindRecordingChunks(mockEvent, sessionId)).resolves.toHaveLength(0);
+            expect(fs.readdirSync(recordingsDir).some(name => name.startsWith(sessionId))).toBe(false);
         });
 
         test('should handle file system errors gracefully', async () => {
-            const mockEvent = {};
             
-            // Test with invalid path characters (if supported by OS)
-            const invalidFilename = 'invalid<>:"|?*filename.webm';
-            const audioData = Buffer.from('test data');
-            
-            try {
-                await ipcHandlers.handleSaveRecordingChunk(mockEvent, audioData, invalidFilename);
-                // If it succeeds, that's fine too (depends on OS)
-            } catch (error) {
-                expect(error.message).toContain('Failed to save recording chunk');
-            }
-            
-            // Test loading non-existent file
-            await expect(
-                ipcHandlers.handleLoadRecordingChunk(mockEvent, '/nonexistent/path/file.webm')
-            ).rejects.toThrow('Recording chunk file not found');
-            
-            // Test deleting non-existent file (should succeed gracefully)
-            const deleteResult = await ipcHandlers.handleDeleteRecordingChunk(mockEvent, '/nonexistent/file.webm');
+            const data = Buffer.from('test data');
+            await expect(ipcHandlers.handleSaveRecordingChunk(mockEvent, data, 'invalid.webm')).rejects.toThrow('Invalid recording chunk filename');
+            await expect(ipcHandlers.handleLoadRecordingChunk(mockEvent, '/nonexistent/path/file.webm')).rejects.toThrow('outside the allowed storage');
+            await expect(ipcHandlers.handleDeleteRecordingChunk(mockEvent, '/nonexistent/file.webm')).rejects.toThrow('outside the allowed storage');
+            const id = await startSession(mockEvent);
+            const { filePath } = await ipcHandlers.handleSaveRecordingChunk(mockEvent, data, `${id}_chunk_000.webm`);
+            fs.unlinkSync(filePath);
+            await expect(ipcHandlers.handleLoadRecordingChunk(mockEvent, filePath)).rejects.toThrow('Recording chunk file not found');
+            const deleteResult = await ipcHandlers.handleDeleteRecordingChunk(mockEvent, filePath);
             expect(deleteResult.success).toBe(true);
         });
 
         test('should maintain chunk order with concurrent saves', async () => {
-            const mockEvent = {};
-            const sessionId = 'recording_concurrent_test';
+            const sessionId = await startSession(mockEvent);
             
             // Create chunks with different sizes to simulate real recording
             const chunks = Array.from({ length: 10 }, (_, i) => 
@@ -362,8 +354,7 @@ describe('Recording Auto-Save Integration', () => {
 
     describe('Performance and Reliability', () => {
         test('should handle rapid chunk saves without data loss', async () => {
-            const mockEvent = {};
-            const sessionId = 'recording_rapid_test';
+            const sessionId = await startSession(mockEvent);
             const chunkCount = 50;
             
             // Create many small chunks rapidly
@@ -392,20 +383,19 @@ describe('Recording Auto-Save Integration', () => {
         });
 
         test('should handle mixed session operations', async () => {
-            const mockEvent = {};
-            const sessions = ['session_a', 'session_b', 'session_c'];
+            const sessions = await Promise.all(Array.from({ length: 3 }, () => startSession(mockEvent)));
             
             // Perform mixed operations across sessions
             const operations = [];
             
             // Save chunks for each session
-            sessions.forEach((sessionId, sessionIndex) => {
+            sessions.forEach((sessionId) => {
                 for (let i = 0; i < 3; i++) {
                     operations.push(
                         ipcHandlers.handleSaveRecordingChunk(
                             mockEvent,
                             Buffer.from(`${sessionId} chunk ${i}`),
-                            `recording_${sessionId}_chunk_${i.toString().padStart(3, '0')}.webm`
+                            `${sessionId}_chunk_${i.toString().padStart(3, '0')}.webm`
                         )
                     );
                 }
@@ -417,7 +407,7 @@ describe('Recording Auto-Save Integration', () => {
             
             // Verify each session has correct chunks
             for (const sessionId of sessions) {
-                const chunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, `recording_${sessionId}`);
+                const chunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, sessionId);
                 expect(chunks).toHaveLength(3);
                 
                 // Verify content
@@ -428,21 +418,21 @@ describe('Recording Auto-Save Integration', () => {
             }
             
             // Clean up one session
-            const session1Chunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, 'recording_session_a');
+            const session1Chunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, sessions[0]);
             for (const chunkPath of session1Chunks) {
                 await ipcHandlers.handleDeleteRecordingChunk(mockEvent, chunkPath);
             }
             
             // Verify other sessions are unaffected
-            const session2Chunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, 'recording_session_b');
-            const session3Chunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, 'recording_session_c');
+            const session2Chunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, sessions[1]);
+            const session3Chunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, sessions[2]);
             
             expect(session2Chunks).toHaveLength(3);
             expect(session3Chunks).toHaveLength(3);
             
             // Verify deleted session has no chunks
-            const deletedSessionChunks = await ipcHandlers.handleFindRecordingChunks(mockEvent, 'recording_session_a');
-            expect(deletedSessionChunks).toHaveLength(0);
+            await expect(ipcHandlers.handleFindRecordingChunks(mockEvent, sessions[0])).resolves.toHaveLength(0);
+            expect(fs.readdirSync(recordingsDir).some(name => name.startsWith(sessions[0]))).toBe(false);
         });
     });
 });

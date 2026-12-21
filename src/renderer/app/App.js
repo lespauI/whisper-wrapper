@@ -37,7 +37,7 @@ export class App {
             await this.initializeRefinementController();
             
             // Mark app as ready
-            this.controllers.status.updateStatus('Ready');
+            this.controllers.status.updateStatus('Готово');
             
             console.log('✅ App initialized successfully');
             
@@ -117,48 +117,53 @@ export class App {
     }
 
     handleKeyboardShortcuts(e) {
+        if (e.defaultPrevented) return;
         // Global keyboard shortcuts
         if (e.ctrlKey || e.metaKey) {
             switch (e.key) {
-                case 'o':
-                    e.preventDefault();
-                    if (this.controllers.fileUpload) {
-                        this.controllers.fileUpload.selectFile();
-                    }
-                    break;
-                case 's':
-                    e.preventDefault();
-                    // Trigger save - will be handled by transcription controller
-                    if (this.controllers.transcription) {
-                        this.controllers.transcription.saveTranscription();
-                    }
-                    break;
-                case 'r':
-                    e.preventDefault();
-                    if (e.shiftKey) {
-                        // Stop recording
-                        if (this.controllers.recording) {
-                            this.controllers.recording.stopRecording();
-                        }
+            case 'o':
+                e.preventDefault();
+                if (this.controllers.fileUpload) {
+                    this.controllers.fileUpload.selectFile();
+                }
+                break;
+            case 's':
+                e.preventDefault();
+                // Trigger save - will be handled by transcription controller
+                if (this.controllers.transcription) {
+                    if (window.studio?.editing && this.controllers.tab.isTabActive('transcription')) {
+                        window.studio.saveEdit();
                     } else {
-                        // Start recording
-                        if (this.controllers.recording) {
-                            this.controllers.recording.startRecording();
-                        }
+                        this.controllers.transcription.downloadTranscription?.();
                     }
-                    break;
-                case '1':
-                    e.preventDefault();
-                    this.controllers.tab.switchTab('upload');
-                    break;
-                case '2':
-                    e.preventDefault();
-                    this.controllers.tab.switchTab('record');
-                    break;
-                case '3':
-                    e.preventDefault();
-                    this.controllers.tab.switchTab('transcription');
-                    break;
+                }
+                break;
+            case 'r':
+                e.preventDefault();
+                if (e.shiftKey) {
+                    // Stop recording
+                    if (this.controllers.recording) {
+                        this.controllers.recording.stopRecording();
+                    }
+                } else {
+                    // Start recording
+                    if (this.controllers.recording) {
+                        this.controllers.recording.startRecording();
+                    }
+                }
+                break;
+            case '1':
+                e.preventDefault();
+                this.controllers.tab.switchTab('upload');
+                break;
+            case '2':
+                e.preventDefault();
+                this.controllers.tab.switchTab('record');
+                break;
+            case '3':
+                e.preventDefault();
+                this.controllers.tab.switchTab('transcription');
+                break;
             }
         }
 
@@ -201,6 +206,7 @@ export class App {
             const testResult = await window.electronAPI.testWhisper();
             
             if (testResult.success) {
+                window.studioProfiles?.installedModels(testResult.details?.availableModels);
                 console.log('✅ Whisper is ready');
             } else {
                 console.warn('⚠️ Whisper not available:', testResult.message);

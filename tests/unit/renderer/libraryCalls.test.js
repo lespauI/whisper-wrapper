@@ -38,10 +38,30 @@ it('shows only the summary of the selected call when Codex finishes late', async
     const job = controller.processCall('summarize');
     expect(controller.summaryButton.disabled).toBe(true);
     await controller.showDetail('two');
-    finish({ id: 'one', summary: 'Late result' });
+    finish({ id: 'one', title: 'Late title', summary: 'Late result' });
     await job;
     expect(controller.detailSummary.textContent).toBe('two');
+    expect(controller.detailTitle.textContent).toBe('two');
     expect(controller.summaryButton.disabled).toBe(false);
+});
+
+it('updates the title in the selected card and results, then switches to summary only after rename', async () => {
+    const entry = { id: 'one', title: 'Запуск <корзины>', summary: 'Перенесли на пятницу' };
+    calls.summarize.mockResolvedValue(entry);
+    dom.window.electronAPI.transcriptions.list = async () => ({ entries: [entry] });
+    expect(controller.summaryButton.textContent).toContain('Название');
+    await controller.processCall('summarize');
+    expect(controller.detailTitle.textContent).toBe(entry.title);
+    expect(controller.resultsEl.querySelector('.library-result-title').textContent).toBe(entry.title);
+    expect(controller.detailSummary.textContent).toBe(entry.summary);
+    dom.window.electronAPI.transcriptions.update = async (id, changes) => ({
+        success: true, entry: Object.assign(entry, changes, { titleEdited: true })
+    });
+    controller.renameInput.value = 'Мой заголовок';
+    await controller.saveRename();
+    expect(controller.summaryButton.textContent).toBe('Саммари · Codex');
+    expect(controller.detailTitle.textContent).toBe('Мой заголовок');
+    expect(controller.currentEntry.titleEdited).toBe(true);
 });
 
 it('waits for domain selection, sends only the call id and context, and shows the saved path', async () => {

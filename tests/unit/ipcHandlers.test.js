@@ -200,6 +200,22 @@ describe('IPCHandlers', () => {
             mockFileService.copyToTemp.mockResolvedValue('/temp/audio.wav');
         });
 
+        it('keeps file progress monotonic until the library has saved the result', async () => {
+            mockTranscriptionService.transcribeFile.mockImplementationOnce(async (_path, { onProgress }) => {
+                onProgress(40);
+                onProgress(0);
+                onProgress(NaN);
+                onProgress(100);
+                return { success: true, text: 'result' };
+            });
+            await handlers.handleTranscribeFile(mockEvent, '/path/to/audio.wav');
+            const events = mockEvent.sender.send.mock.calls.map(([, event]) => event);
+            expect(events.filter(event => event.stage).map(event => event.percentage)).toEqual([0, 40, 40, 99, 99]);
+            expect(events.at(-2).stage).toBe('save');
+            expect(events.at(-1).status).toBe('completed');
+            expect(mockTranscriptionStoreService.store.mock.calls[0][1].settings).not.toHaveProperty('onProgress');
+        });
+
         it('should transcribe file successfully', async () => {
             const mockResult = {
                 success: true,

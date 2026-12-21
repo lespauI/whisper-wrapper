@@ -175,6 +175,7 @@ export class TranscriptionController {
             try {
                 const draft = {
                     text: this.transcriptionState.currentText,
+                    studioEdit: window.studio?.editing || null,
                     originalText: this.transcriptionState.originalText,
                     timestamp: new Date().toISOString(),
                     wordCount: this.getWordCount(this.transcriptionState.currentText)
@@ -203,14 +204,21 @@ export class TranscriptionController {
                 
                 // Only load if there's no current transcription
                 if (transcriptionText && !transcriptionText.value && draft.text) {
+                    this.restoredEdit = draft.studioEdit;
                     transcriptionText.value = draft.text;
                     this.transcriptionState.currentText = draft.text;
                     this.transcriptionState.originalText = draft.originalText || '';
                     this.transcriptionState.isDirty = true;
                     this.transcriptionState.lastSaved = new Date(draft.timestamp);
+                    this.transcriptionState.viewMode = 'plain';
+                    this.transcriptionState.history = [this.transcriptionState.originalText, draft.text];
+                    this.transcriptionState.historyIndex = 1;
+                    this.showPlainTextView();
+                    this.updateToggleButton();
+                    this.updateUndoRedoButtons();
                     
                     this.updateTranscriptionStatus();
-                    this.statusController.updateStatus('Draft loaded from previous session');
+                    this.statusController.updateStatus('Восстановлен черновик редактора');
                     
                     // Show transcription tab content
                     const emptyState = UIHelpers.getElementById('transcription-empty');
@@ -495,8 +503,13 @@ ${text}
     /**
      * Clear current transcription draft
      */
-    clearDraft() {
-        if (confirm('Are you sure you want to clear the current transcription? This action cannot be undone.')) {
+    clearDraft(deleted = false) {
+        if (deleted === true || confirm('Очистить черновик редактора? Сохранённые версии останутся в библиотеке.')) {
+            if (window.studio) {
+                window.studio.editing = null;
+                UIHelpers.getElementById('studio-save-edit').hidden = true;
+                this.hideAudioPlayer();
+            }
             const transcriptionText = UIHelpers.getElementById('transcription-text');
             const transcriptionSegments = UIHelpers.getElementById('transcription-segments');
             
@@ -532,7 +545,7 @@ ${text}
             
             console.log('🧹 Cleared transcription in both plain text and timestamped views');
             
-            this.statusController.updateStatus('Transcription cleared');
+            this.statusController.updateStatus('Черновик очищен');
         }
     }
 
@@ -577,7 +590,6 @@ ${text}
         // Ensure the textarea has the current text from the transcription state
         if (transcriptionText) {
             transcriptionText.value = this.transcriptionState.currentText;
-            console.log('🎬 Synced textarea with current text:', this.transcriptionState.currentText.substring(0, 50) + '...');
         }
         
         if (transcriptionText && transcriptionSegments) {
@@ -593,12 +605,13 @@ ${text}
     updateToggleButton() {
         const toggleBtn = UIHelpers.getElementById('toggle-view-btn');
         if (toggleBtn) {
+            toggleBtn.hidden = !this.transcriptionState.segments?.length;
             if (this.transcriptionState.viewMode === 'timestamped') {
-                UIHelpers.setText(toggleBtn, '📝 Plain Text View');
-                toggleBtn.title = 'Switch to plain text editing view';
+                UIHelpers.setText(toggleBtn, 'Обычный текст');
+                toggleBtn.title = 'Редактировать текст';
             } else {
-                UIHelpers.setText(toggleBtn, '🕒 Timestamped View');
-                toggleBtn.title = 'Switch to timestamped segments view';
+                UIHelpers.setText(toggleBtn, 'Исходные таймкоды');
+                toggleBtn.title = 'Посмотреть исходные фрагменты с таймкодами';
             }
         }
     }
@@ -606,13 +619,7 @@ ${text}
     /**
      * Show transcription result
      */
-    showTranscriptionResult(text, segments = null) {
-        console.log('🎬 showTranscriptionResult called with:', {
-            textLength: text?.length,
-            segmentsCount: segments?.length,
-            segments: segments 
-        });
-
+    showTranscriptionResult(text, segments = null, { switchTab = true } = {}) {
         const transcriptionText = UIHelpers.getElementById('transcription-text');
         const transcriptionSegments = UIHelpers.getElementById('transcription-segments');
         const emptyState = UIHelpers.getElementById('transcription-empty');
@@ -664,7 +671,6 @@ ${text}
         // Set plain text content
         if (transcriptionText) {
             transcriptionText.value = text;
-            console.log('🎬 Set textarea value to:', text.substring(0, 50) + '...');
         } else {
             console.error('🎬 transcriptionText element not found!');
         }
@@ -675,7 +681,7 @@ ${text}
         this.saveTranscriptionToHistory();
 
         // Switch to transcription tab
-        if (this.tabController) {
+        if (switchTab && this.tabController) {
             this.tabController.switchTab('transcription');
         }
     }
@@ -774,6 +780,7 @@ ${text}
      * Handle keyboard shortcuts
      */
     handleKeyboardShortcuts(e) {
+        if (window.studio && (!this.tabController?.isTabActive('transcription') || e.defaultPrevented)) return;
         // Ctrl/Cmd + Z for undo
         if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
             e.preventDefault();
@@ -790,7 +797,8 @@ ${text}
         // Ctrl/Cmd + S for save
         if ((e.ctrlKey || e.metaKey) && e.key === 's') {
             e.preventDefault();
-            this.downloadTranscription();
+            if (window.studio?.editing) window.studio.saveEdit();
+            else this.downloadTranscription();
         }
     }
 
@@ -817,18 +825,18 @@ ${text}
         const charCount = this.getCharacterCount(this.transcriptionState.currentText);
         
         // Update status in footer or transcription area
-        let statusText = `${wordCount} words, ${charCount} characters`;
+        let statusText = `Слов · ${wordCount}  Знаков · ${charCount}`;
         
         if (this.transcriptionState.isDirty) {
-            statusText += ' • Unsaved changes';
+            statusText += ' • Есть изменения';
         } else if (this.transcriptionState.lastSaved) {
             const timeSince = Math.floor((new Date() - this.transcriptionState.lastSaved) / 1000);
             if (timeSince < 60) {
-                statusText += ' • Saved just now';
+                statusText += ' • Сохранено';
             } else if (timeSince < 3600) {
-                statusText += ` • Saved ${Math.floor(timeSince / 60)}m ago`;
+                statusText += ` • Сохранено ${Math.floor(timeSince / 60)} мин назад`;
             } else {
-                statusText += ` • Saved ${Math.floor(timeSince / 3600)}h ago`;
+                statusText += ` • Сохранено ${Math.floor(timeSince / 3600)} ч назад`;
             }
         }
         

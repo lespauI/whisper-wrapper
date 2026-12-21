@@ -1,58 +1,62 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob: file:;">
-    <title>Whisper Wrapper</title>
+    <title>Whisper Studio</title>
     <link rel="stylesheet" href="styles/main.css">
+    <link rel="stylesheet" href="styles/studio.css">
 </head>
 <body>
     <div id="app">
         <div id="call-banner" class="call-banner hidden" role="status">
             <strong id="call-provider"></strong>
-            <button id="call-record" class="btn btn-primary btn-small">Record mic + system audio</button>
-            <button id="call-dismiss" class="btn btn-secondary btn-small">Dismiss</button>
+            <button id="call-record" class="btn btn-primary btn-small">Записать с микрофоном и звуком системы</button>
+            <button id="call-dismiss" class="btn btn-secondary btn-small">Пропустить</button>
         </div>
         <header class="app-header">
             <div class="header-content">
                 <h1 class="app-title">
-                    <span class="app-icon">🎤</span>
-                    Whisper Wrapper
+                    <svg width="27" height="27" viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="8" fill="#7055ce"/><path d="M5 11v4m4-8v12m4-15v18m4-14v10m4-7v4" stroke="white" fill="none" stroke-width="2" stroke-linecap="round"/></svg>
+                    Whisper Studio
                 </h1>
+                <nav class="tab-navigation" aria-label="Рабочее пространство">
+                    <button class="tab-btn" data-tab="library">Библиотека</button>
+                    <button class="tab-btn" data-tab="upload">Импорт</button>
+                    <button class="tab-btn" data-tab="transcription">Редактор</button>
+                    <button class="tab-btn" data-tab="record">Запись</button>
+                </nav>
                 <div class="header-actions">
-                    <button id="settings-btn" class="btn btn-settings" title="Toggle Settings">
-                        <span class="settings-icon">⚙️</span>
-                        <span class="settings-text">Settings</span>
-                    </button>
+                    <button id="studio-toggle" aria-controls="studio-inspector" aria-expanded="false">Параметры</button>
+                    <button id="settings-btn" title="Общие настройки" aria-label="Общие настройки"><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 5h4m4 0h8M2 15h8m4 0h4"/><circle cx="8" cy="5" r="2"/><circle cx="12" cy="15" r="2"/></svg></button>
                 </div>
             </div>
-            
             <!-- Settings Header Panel (inline with header) -->
             <div id="settings-header" class="settings-header hidden">
                 <div class="settings-top-bar">
-                    <h3 class="settings-title">Transcription Settings</h3>
+                    <h3 class="settings-title">Общие настройки</h3>
                     <button id="close-settings-btn" class="btn-icon" title="Close Settings">✕</button>
                 </div>
                 
                 <div class="settings-grid">
                     <!-- Model & Engine Settings -->
                     <div class="settings-card engine-card">
-                        <h4 class="settings-card-title">Engine Configuration</h4>
+                        <h4 class="settings-card-title">Движок</h4>
                         
                         <div class="status-card">
                             <div class="status-icon">🔌</div>
                             <div class="status-details">
-                                <h5>Whisper Engine</h5>
+                                <h5>Локальный Whisper</h5>
                                 <div id="whisper-status" class="status-indicator">
-                                    <span id="whisper-status-text">Checking...</span>
+                                    <span id="whisper-status-text">Проверка…</span>
                                 </div>
                             </div>
-                            <button id="setup-whisper-btn" class="btn btn-action" style="display: none;">Install</button>
+                            <button id="setup-whisper-btn" class="btn btn-action" style="display: none;">Установить</button>
                         </div>
                         
                         <div class="form-group">
-                            <label for="model-select">Model Selection</label>
+                            <label for="model-select">Модель</label>
                             <div class="input-group">
                                 <select id="model-select" class="form-control">
                                     <option value="tiny">Tiny (39M params)</option>
@@ -75,25 +79,25 @@
                     
                     <!-- Performance Settings -->
                     <div class="settings-card performance-card">
-                        <h4 class="settings-card-title">Performance</h4>
+                        <h4 class="settings-card-title">Производительность</h4>
                         
                         <div class="form-group">
-                            <label for="threads-select">Processing Threads</label>
+                            <label for="threads-select">Потоки</label>
                             <select id="threads-select" class="form-control">
-                                <option value="1">1 Thread</option>
-                                <option value="2">2 Threads</option>
-                                <option value="4" selected>4 Threads</option>
-                                <option value="8">8 Threads</option>
+                                <option value="1">1 пот.</option>
+                                <option value="2">2 пот.</option>
+                                <option value="4" selected>4 пот.</option>
+                                <option value="8">8 пот.</option>
                             </select>
-                            <div class="form-text">More threads = faster processing, higher CPU usage</div>
+                            <div class="form-text">Больше потоков увеличивают нагрузку на процессор</div>
                         </div>
                         
                         <div class="form-group">
                             <div class="checkbox-container">
                                 <input type="checkbox" id="use-gpu-checkbox" class="styled-checkbox" checked>
-                                <label for="use-gpu-checkbox">GPU Acceleration</label>
+                                <label for="use-gpu-checkbox">Ускорение на GPU</label>
                             </div>
-                            <div class="form-text">Use GPU for faster transcription (backend determined by whisper.cpp build)</div>
+                            <div class="form-text">Зависит от сборки whisper.cpp</div>
                             <div class="form-text" id="gpu-info-text"></div>
                         </div>
                         
@@ -102,29 +106,29 @@
                                 <input type="checkbox" id="flash-attn-checkbox" class="styled-checkbox" checked>
                                 <label for="flash-attn-checkbox">Flash Attention</label>
                             </div>
-                            <div class="form-text">Enable flash attention for improved GPU memory efficiency</div>
+                            <div class="form-text">Экономит память GPU</div>
                         </div>
                         
                         <div class="form-group">
-                            <label for="gpu-device-select">GPU Device</label>
+                            <label for="gpu-device-select">Устройство GPU</label>
                             <select id="gpu-device-select" class="form-control">
-                                <option value="0" selected>Device 0 (Default)</option>
+                                <option value="0" selected>Устройство 0</option>
                                 <option value="1">Device 1</option>
                                 <option value="2">Device 2</option>
                                 <option value="3">Device 3</option>
                             </select>
-                            <div class="form-text">Select GPU device (only relevant for multi-GPU systems)</div>
+                            <div class="form-text">Для систем с несколькими GPU</div>
                         </div>
                     </div>
                     
                     <!-- Language Settings -->
                     <div class="settings-card language-card">
-                        <h4 class="settings-card-title">Language Settings</h4>
+                        <h4 class="settings-card-title">Язык</h4>
                         
                         <div class="form-group">
-                            <label for="language-select">Transcription Language</label>
+                            <label for="language-select">Язык записи</label>
                             <select id="language-select" class="form-control">
-                                <option value="">Auto-detect language</option>
+                                <option value="">Определять автоматически</option>
                                 <option value="en">English</option>
                                 <option value="es">Spanish</option>
                                 <option value="fr">French</option>
@@ -141,147 +145,154 @@
                         <div class="form-group">
                             <div class="checkbox-container">
                                 <input type="checkbox" id="translate-checkbox" class="styled-checkbox">
-                                <label for="translate-checkbox">Translate to English</label>
+                                <label for="translate-checkbox">Перевод на английский</label>
                             </div>
-                            <div class="form-text">Convert non-English audio to English text</div>
+                            <div class="form-text">Переводит речь на других языках на английский</div>
                         </div>
                     </div>
                     
                     <!-- Prompt Settings -->
                     <div class="settings-card prompt-card">
-                        <h4 class="settings-card-title">Prompt Configuration</h4>
+                        <h4 class="settings-card-title">Словарь Whisper</h4>
                         
                         <div class="form-group">
                             <div class="checkbox-container">
                                 <input type="checkbox" id="use-initial-prompt-checkbox" class="styled-checkbox" checked>
-                                <label for="use-initial-prompt-checkbox">Use Initial Prompt</label>
+                                <label for="use-initial-prompt-checkbox">Начальная подсказка</label>
                             </div>
-                            <div class="form-text">Guide transcription with context or formatting instructions</div>
+                            <div class="form-text">Укажите контекст, названия или термины</div>
                         </div>
                         
                         <div class="form-group">
-                            <textarea id="initial-prompt" class="form-control prompt-textarea" rows="3" placeholder="Enter initial prompt to guide transcription (optional)"></textarea>
+                            <textarea id="initial-prompt" class="form-control prompt-textarea" rows="3" placeholder="Имена, термины, контекст"></textarea>
                         </div>
                     </div>
                     
                     <!-- AI Refinement Settings -->
                     <div class="settings-card ai-refinement-card">
-                        <h4 class="settings-card-title">AI Refinement</h4>
+                        <h4 class="settings-card-title">Обработка текста</h4>
                         
                         <div class="form-group">
                             <div class="checkbox-container">
                                 <input type="checkbox" id="ai-refinement-enabled-checkbox" class="styled-checkbox">
-                                <label for="ai-refinement-enabled-checkbox">Enable AI Refinement</label>
+                                <label for="ai-refinement-enabled-checkbox">Включить обработку</label>
                             </div>
-                            <div class="form-text">Use AI to refine and improve your transcriptions</div>
+                            <div class="form-text">Дополнительная обработка расшифровок через Ollama</div>
                         </div>
                         
                         <div class="status-card">
                             <div class="status-icon">🤖</div>
                             <div class="status-details">
-                                <h5>Ollama Connection</h5>
+                                <h5>Подключение Ollama</h5>
                                 <div id="ollama-status" class="status-indicator">
-                                    <span id="ollama-status-text">Not connected</span>
+                                    <span id="ollama-status-text">Нет связи</span>
                                 </div>
                             </div>
-                            <button id="test-ollama-btn" class="btn btn-action">Connect</button>
+                            <button id="test-ollama-btn" class="btn btn-action">Подключить</button>
                         </div>
                         
                         <div class="form-group">
-                            <label for="ollama-endpoint">Ollama Endpoint</label>
+                            <label for="ollama-endpoint">Адрес Ollama</label>
                             <input type="text" id="ollama-endpoint" class="form-control" placeholder="http://localhost:11434" value="http://localhost:11434">
-                            <div class="form-text">URL of your local Ollama instance</div>
+                            <div class="form-text">Адрес локального сервера Ollama</div>
                         </div>
                         
                         <div class="form-group">
-                            <label for="ollama-model-select">Ollama Model</label>
+                            <label for="ollama-model-select">Модель Ollama</label>
                             <div class="input-group">
                                 <select id="ollama-model-select" class="form-control">
-                                    <option value="">Loading models...</option>
+                                    <option value="">Загрузка моделей…</option>
                                 </select>
                                 <button type="button" id="refresh-models-btn" class="btn-icon" title="Refresh models list">🔄</button>
                             </div>
-                            <div class="form-text">Select the model to use for refinement</div>
+                            <div class="form-text">Модель для обработки текста</div>
                         </div>
                         
                         <div class="form-group">
-                            <label for="ollama-timeout">Request Timeout (seconds)</label>
+                            <label for="ollama-timeout">Тайм-аут запроса, сек</label>
                             <input type="number" id="ollama-timeout" class="form-control" min="5" max="600" value="300">
-                            <div class="form-text">Maximum time to wait for AI response (5-10 minutes recommended for large texts)</div>
+                            <div class="form-text">Для длинных текстов оставьте 5–10 минут</div>
                         </div>
                         
                         <div class="form-group template-management">
                             <div class="template-header">
-                                <label>Refinement Templates</label>
-                                <button id="manage-templates-btn" class="btn btn-sm">Manage Templates</button>
+                                <label>Шаблоны обработки</label>
+                                <button id="manage-templates-btn" class="btn btn-sm">Управление шаблонами</button>
                             </div>
-                            <div class="form-text">Templates define how AI refines your transcriptions</div>
+                            <div class="form-text">Шаблон задаёт инструкции для модели</div>
                         </div>
                     </div>
 
                     <!-- Meeting Notes Settings -->
                     <div class="settings-card meeting-notes-settings-card">
-                        <h4 class="settings-card-title">Meeting Notes</h4>
+                        <h4 class="settings-card-title">Протокол встречи</h4>
 
                         <div class="form-group">
-                            <label for="meeting-notes-default-provider">Default AI Provider</label>
+                            <label for="meeting-notes-default-provider">Провайдер по умолчанию</label>
                             <select id="meeting-notes-default-provider" class="form-control">
                                 <option value="claude">Claude CLI</option>
-                                <option value="ollama">Ollama (Local)</option>
+                                <option value="ollama">Ollama (локально)</option>
                                 <option value="codex">Codex CLI</option>
                             </select>
-                            <div class="form-text">Which AI provider to use by default for generating meeting notes</div>
+                            <div class="form-text">Используется для протокола встречи</div>
                         </div>
 
                         <div class="form-group">
-                            <label for="meeting-notes-claude-model">Claude Model</label>
+                            <label for="meeting-notes-claude-model">Модель Claude</label>
                             <input type="text" id="meeting-notes-claude-model" class="form-control" placeholder="claude-sonnet-4-20250514" value="claude-sonnet-4-20250514">
                             <div class="form-text">Model to use with Claude CLI (e.g., claude-sonnet-4-20250514, claude-opus-4-20250514)</div>
                         </div>
 
                         <div class="form-group">
-                            <label for="meeting-notes-cli-timeout">CLI Timeout (seconds)</label>
+                            <label for="meeting-notes-cli-timeout">Тайм-аут CLI, сек</label>
                             <input type="number" id="meeting-notes-cli-timeout" class="form-control" min="30" max="1800" value="600">
-                            <div class="form-text">Maximum time to wait for CLI response</div>
+                            <div class="form-text">Время ожидания ответа CLI</div>
                         </div>
 
                         <div class="form-group template-management">
                             <div class="template-header">
-                                <label>Meeting Notes Templates</label>
-                                <button id="manage-meeting-notes-templates-btn" class="btn btn-sm">Manage Templates</button>
+                                <label>Шаблоны протоколов</label>
+                                <button id="manage-meeting-notes-templates-btn" class="btn btn-sm">Управление шаблонами</button>
                             </div>
-                            <div class="form-text">Prompt templates for generating meeting notes</div>
+                            <div class="form-text">Промпты для создания протокола</div>
                             <div id="meeting-notes-templates-list" class="meeting-notes-templates-list"></div>
                         </div>
                     </div>
                 </div>
                 
                 <div class="settings-actions">
-                    <button id="save-settings-btn" class="btn btn-primary">Save Settings</button>
-                    <button id="debug-ai-settings-btn" class="btn btn-outline-secondary">Debug AI Settings</button>
-                    <button id="cancel-settings-btn" class="btn btn-secondary">Cancel</button>
+                    <button id="save-settings-btn" class="btn btn-primary">Сохранить настройки</button>
+                    <button id="debug-ai-settings-btn" class="btn btn-outline-secondary">Диагностика AI</button>
+                    <button id="cancel-settings-btn" class="btn btn-secondary">Отмена</button>
                 </div>
             </div>
         </header>
 
         <main class="app-main">
             <div class="container">
-                <!-- Navigation Tabs -->
-                <nav class="tab-navigation">
-                    <button class="tab-btn active" data-tab="upload">
-                        📁 Upload File
-                    </button>
-                    <button class="tab-btn" data-tab="record">
-                        🎙️ Record Audio
-                    </button>
-                    <button class="tab-btn" data-tab="transcription">
-                        📝 Transcription
-                    </button>
-                    <button class="tab-btn" data-tab="library">
-                        📚 Library
-                    </button>
-                </nav>
-
+                <aside id="studio-library">
+                    <div class="studio-row">
+                        <h3>Материалы</h3>
+                        <button id="studio-filters" aria-expanded="false" aria-controls="studio-filters-body">Фильтры</button>
+                    </div>
+                    <input type="search" id="library-search-input" placeholder="Текст и теги" aria-label="Поиск материалов">
+                    <div id="studio-filters-body" hidden>
+                        <select id="studio-kind" aria-label="Тип материала">
+                            <option value="">Все материалы</option><option>Запись</option><option>Аудио</option><option>Видео</option>
+                            <option>Избранное</option><option>В базе</option><option>Без саммари</option><option>Незавершённые</option>
+                        </select>
+                        <select id="studio-collection" aria-label="Коллекция"><option value="">Все коллекции</option></select>
+                        <select id="studio-model" aria-label="Модель"><option value="">Все модели</option></select>
+                        <label>От<input type="date" id="library-date-from"></label>
+                        <label>До<input type="date" id="library-date-to"></label>
+                        <div class="studio-row"><button id="library-search-btn">Найти</button><button id="library-clear-btn">Сбросить</button></div>
+                        <button id="library-reindex-btn">Обновить индекс</button>
+                    </div>
+                    <div id="library-results" class="library-results"></div>
+                    <button id="studio-questions-open">Спросить по материалам</button>
+                    <button id="studio-tasks-open">Задачи по встречам</button>
+                    <button id="studio-queue-link" hidden></button>
+                </aside>
                 <!-- Tab Content -->
                 <div class="tab-content">
                     <!-- Upload Tab -->
@@ -289,20 +300,45 @@
                         <div class="upload-section">
                             <div id="file-upload" class="file-upload-area">
                                 <div class="upload-content">
-                                    <div class="upload-icon">📁</div>
-                                    <h3>Upload Audio or Video File</h3>
-                                    <p>Drag and drop your file here, or click to browse</p>
-                                    <button id="browse-btn" class="btn btn-primary">Browse Files</button>
+                                    <div class="upload-icon">↑</div>
+                                    <h3>Импорт аудио и видео</h3>
+                                    <p>Перетащите файлы сюда или выберите на диске</p>
+                                    <button id="browse-btn" class="btn btn-primary">Выбрать файлы</button>
                                     <div class="supported-formats">
-                                        <small>Supported formats: MP3, WAV, M4A, FLAC, OGG, MP4, MOV, AVI, MKV, WEBM</small>
+                                        <small>Форматы · MP3, WAV, M4A, FLAC, OGG, MP4, MOV, AVI, MKV, WEBM</small>
                                     </div>
                                 </div>
                             </div>
+                            <template id="studio-proofread-template">
+                                <label><input type="checkbox" autocomplete="off"> Отправить текст в Codex для вычитки</label>
+                                <section hidden>
+                                    <div class="studio-row">
+                                        <label>Модель<select></select></label>
+                                        <label>Уровень рассуждения<select></select></label>
+                                    </div>
+                                    <small>Codex расставит пунктуацию и исправит явные ошибки распознавания. Если изменятся слова, он отдельно сверит смысл и факты. Вычитанный текст станет основным, исходник останется в «Версиях».</small>
+                                    <small role="status"></small>
+                                </section>
+                            </template>
+                            <div data-proofread="upload"></div>
+                            <div id="studio-imports" hidden>
+                                <div class="studio-row"><h3>Очередь</h3><button id="studio-submit" class="studio-primary">Расшифровать</button></div>
+                                <p id="studio-queue-hint">Выберите параметры и запустите обработку. Файлы обрабатываются по очереди.</p>
+                                <div id="studio-files"></div>
+                            </div>
                             <div id="upload-progress" class="upload-progress hidden">
-                                <div class="progress-bar">
+                                <strong class="progress-file"></strong>
+                                <div class="studio-row">
+                                    <span class="progress-text" role="status"></span>
+                                    <strong class="progress-percent"></strong>
+                                </div>
+                                <div class="progress-bar" role="progressbar" aria-label="Обработка файла" aria-valuemin="0" aria-valuemax="100">
                                     <div class="progress-fill"></div>
                                 </div>
-                                <div class="progress-text">Processing file...</div>
+                                <div class="studio-row">
+                                    <span class="progress-elapsed"></span>
+                                    <span class="progress-remaining"></span>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -312,19 +348,23 @@
                         <div class="record-section">
                             <!-- Recording Settings -->
                             <div class="record-settings">
-                                <h4>Recording Settings</h4>
+                                <h4>Источники звука</h4>
                                 
                                 <!-- Audio Level Meter & Visualization - moved to settings panel -->
                                 <div class="audio-corner-panel audio-corner-settings">
                                     <div class="audio-level-container audio-level-corner">
-                                        <label>Input:</label>
+                                        <label id="studio-input-label">Микрофон</label>
                                         <div class="audio-level-meter">
                                             <div id="audio-level-bar" class="audio-level-bar"></div>
                                         </div>
                                         <span id="audio-level-text">0%</span>
                                     </div>
                                     
-                                    <!-- Compact Audio Visualization -->
+                                    <div id="studio-system-meter" class="audio-level-container" hidden>
+                                        <label>Система</label>
+                                        <div class="audio-level-meter"><div class="audio-level-bar" id="studio-system-bar"></div></div>
+                                        <span id="system-level">0%</span>
+                                    </div>
                                     <div class="record-visualization record-visualization-corner">
                                         <canvas id="audio-visualizer" width="280" height="80"></canvas>
                                     </div>
@@ -332,22 +372,25 @@
                                 
                                 <div class="settings-row">
                                     <div class="setting-group">
-                                        <label for="capture-mode-select">Audio Source:</label>
+                                        <label for="capture-mode-select">Источник</label>
                                         <select id="capture-mode-select">
-                                            <option value="microphone" selected>Microphone only</option>
-                                            <option value="system">System audio only</option>
-                                            <option value="both">Microphone + System audio</option>
+                                            <option value="microphone" selected>Только микрофон</option>
+                                            <option value="system">Только система</option>
+                                            <option value="both">Микрофон + система</option>
                                         </select>
                                     </div>
                                 </div>
                                 <div class="call-detection">
-                                    <label><input id="call-watch" type="checkbox"> Detect meetings in Yab</label>
-                                    <strong id="system-level"></strong>
-                                    <small id="call-watch-state" role="status">Active Meet, Zoom and Teams tabs</small>
+                                    <label><input id="call-watch" type="checkbox"> Напоминания о встречах в Yab</label>
+                                    <small id="call-watch-state" role="status">Meet, Zoom и Teams</small>
                                 </div>
                                 <div id="system-audio-warning" class="system-audio-warning hidden">
                                     <span id="system-audio-warning-text"></span>
                                 </div>
+                                <div data-proofread="record"></div>
+                                <label class="studio-auto"><input type="checkbox" id="studio-auto"> После расшифровки записи отправить текст в Codex для саммари</label>
+                                <details class="studio-record-more">
+                                <summary>Дополнительные настройки записи</summary>
                                 <div class="settings-row">
                                     <div class="setting-group">
                                         <label for="quality-select">Quality:</label>
@@ -412,12 +455,12 @@
 
                                 <!-- Language Settings -->
                                 <div class="settings-card language-card">
-                                    <h4 class="settings-card-title">Language Settings</h4>
+                                    <h4 class="settings-card-title">Язык</h4>
 
                                     <div class="form-group">
-                                        <label for="record-language-select">Transcription Language</label>
+                                        <label for="record-language-select">Язык записи</label>
                                         <select id="record-language-select" class="form-control">
-                                            <option value="">Auto-detect language</option>
+                                            <option value="">Определять автоматически</option>
                                             <option value="en">English</option>
                                             <option value="es">Spanish</option>
                                             <option value="fr">French</option>
@@ -434,17 +477,18 @@
                                     <div class="form-group">
                                         <div class="checkbox-container">
                                             <input type="checkbox" id="record-translate-checkbox" class="styled-checkbox">
-                                            <label for="record-translate-checkbox">Translate to English</label>
+                                            <label for="record-translate-checkbox">Перевод на английский</label>
                                         </div>
-                                        <div class="form-text">Convert non-English audio to English text</div>
+                                        <div class="form-text">Переводит речь на других языках на английский</div>
                                     </div>
                                 </div>
+                                </details>
                             </div>
 
                             <div class="record-controls">
                                 <div class="record-status">
                                     <div id="record-indicator" class="record-indicator"></div>
-                                    <span id="record-status-text">Ready to record</span>
+                                    <span id="record-status-text">Можно записывать</span>
                                 </div>
                                 <div class="record-timer">
                                     <span id="record-time">00:00</span>
@@ -452,25 +496,25 @@
                                 </div>
                                 <div class="record-buttons">
                                     <button id="start-record-btn" class="btn btn-record">
-                                        🎙️ Start Recording
+                                        Начать запись
                                     </button>
                                     <button id="pause-record-btn" class="btn btn-secondary hidden">
-                                        ⏸️ Pause
+                                        Пауза
                                     </button>
                                     <button id="resume-record-btn" class="btn btn-primary hidden">
-                                        ▶️ Resume
+                                        Продолжить
                                     </button>
                                     <button id="stop-record-btn" class="btn btn-danger hidden">
-                                        ⏹️ Stop
+                                        Остановить
                                     </button>
                                     <button id="save-record-btn" class="btn btn-success hidden">
-                                        💾 Save Recording
+                                        Сохранить аудио
                                     </button>
                                     <button id="transcribe-record-btn" class="btn btn-primary hidden">
-                                        🎬 Transcribe Recording
+                                        Расшифровать
                                     </button>
                                     <button id="clear-record-btn" class="btn btn-secondary hidden">
-                                        🗑️ Clear Recording
+                                        Очистить
                                     </button>
                                 </div>
                             </div>
@@ -500,9 +544,9 @@
                             <!-- Recording Info -->
                             <div id="recording-info" class="recording-info hidden">
                                 <div class="info-row">
-                                    <span>Duration: <span id="final-duration">--</span></span>
-                                    <span>Size: <span id="final-size">--</span></span>
-                                    <span>Quality: <span id="final-quality">--</span></span>
+                                    <span>Длительность · <span id="final-duration">--</span></span>
+                                    <span>Размер · <span id="final-size">--</span></span>
+                                    <span>Качество · <span id="final-quality">--</span></span>
                                 </div>
                             </div>
                         </div>
@@ -512,25 +556,25 @@
                     <div id="transcription-tab" class="tab-pane">
                         <div class="transcription-section">
                             <div class="transcription-header">
-                                <h3>Transcription Result</h3>
+                                <button id="studio-save-edit" class="studio-primary" hidden>Сохранить версию</button>
                                 <div class="transcription-actions">
                                     <button id="undo-btn" class="btn btn-secondary" title="Undo (Ctrl+Z)" disabled>
-                                        ↶ Undo
+                                        ↶ Отменить
                                     </button>
                                     <button id="redo-btn" class="btn btn-secondary" title="Redo (Ctrl+Y)" disabled>
-                                        ↷ Redo
+                                        ↷ Повторить
                                     </button>
                                     <button id="copy-btn" class="btn btn-secondary" title="Copy to clipboard">
-                                        📋 Copy
+                                        Копировать текст
                                     </button>
                                     <div class="dropdown">
                                         <button id="export-dropdown-btn" class="btn btn-primary dropdown-toggle" title="Export options">
-                                            💾 Export ▼
+                                            Экспорт ▾
                                         </button>
                                         <div id="export-dropdown" class="dropdown-menu hidden">
-                                            <button id="export-txt-btn" class="dropdown-item">📄 Export as TXT</button>
-                                            <button id="export-md-btn" class="dropdown-item">📝 Export as Markdown</button>
-                                            <button id="export-json-btn" class="dropdown-item">🔧 Export as JSON</button>
+                                            <button id="export-txt-btn" class="dropdown-item">Текст · TXT</button>
+                                            <button id="export-md-btn" class="dropdown-item">Markdown · MD</button>
+                                            <button id="export-json-btn" class="dropdown-item">Данные · JSON</button>
                                         </div>
                                     </div>
                                 </div>
@@ -538,24 +582,24 @@
                             <div class="transcription-toolbar">
                                 <div class="toolbar-left">
                                     <button id="toggle-view-btn" class="btn btn-small" title="Toggle between timestamped and plain text view">
-                                        🕒 Timestamped View
+                                        С таймкодами
                                     </button>
 
                                     <button id="clear-draft-btn" class="btn btn-small btn-danger" title="Clear draft">
-                                        🗑️ Clear
+                                        Очистить
                                     </button>
                                 </div>
                                 <div class="toolbar-center ai-refinement-controls" id="ai-refinement-controls">
                                     <select id="template-selector" class="template-selector">
-                                        <option value="">Select template...</option>
+                                        <option value="">Выберите шаблон</option>
                                     </select>
                                     <button id="refine-with-ai-btn" class="btn btn-primary btn-small">
-                                        ✨ Refine with AI
+                                        Улучшить текст
                                     </button>
                                 </div>
                                 <div class="toolbar-right">
                                     <span id="transcription-status" class="transcription-status">
-                                        Ready to transcribe
+                                        Готово
                                     </span>
                                 </div>
                             </div>
@@ -601,19 +645,10 @@
                                     ></textarea>
                                 </div>
                                 <div id="transcription-empty" class="empty-state">
-                                    <div class="empty-icon">📝</div>
-                                    <h4>No transcription yet</h4>
-                                    <p>Upload a file or record audio to get started</p>
-                                    <div class="empty-features">
-                                        <h5>Features available:</h5>
-                                        <ul>
-                                            <li>✨ Auto-save as you type</li>
-                                            <li>↶ Undo/Redo support</li>
-                                            <li>🔍 Find & Replace</li>
-                                            <li>💾 Multiple export formats</li>
-                                            <li>⌨️ Keyboard shortcuts</li>
-                                        </ul>
-                                    </div>
+                                    <h4>Редактор</h4>
+                                    <p>Откройте текст из библиотеки. Правки можно сохранить отдельной версией.</p>
+                                    <button data-open="library" class="studio-primary">К материалам</button>
+                                    <button data-open="upload">Импорт файлов</button>
                                 </div>
                             </div>
                         </div>
@@ -622,39 +657,25 @@
                     <!-- Library Tab -->
                     <div id="library-tab" class="tab-pane">
                         <div class="library-section">
-                            <div class="library-header">
-                                <h3>Transcription Library</h3>
-                                <button id="library-reindex-btn" class="btn btn-secondary btn-small" title="Rebuild index from disk">🔄 Reindex</button>
-                            </div>
-                            <div class="library-search">
-                                <input type="text" id="library-search-input" class="form-control" placeholder="Search transcriptions by keyword, label, or source file...">
-                                <div class="library-search-filters">
-                                    <input type="date" id="library-date-from" class="form-control" title="From date">
-                                    <span>to</span>
-                                    <input type="date" id="library-date-to" class="form-control" title="To date">
-                                    <button id="library-search-btn" class="btn btn-primary btn-small">Search</button>
-                                    <button id="library-clear-btn" class="btn btn-secondary btn-small">Clear</button>
-                                </div>
-                            </div>
                             <div class="library-body">
-                                <div class="library-list-panel">
-                                    <div id="library-results" class="library-results">
-                                        <div class="library-empty">No transcriptions found. Transcribe a file or recording to get started.</div>
-                                    </div>
-                                </div>
                                 <div class="library-detail-panel" id="library-detail-panel">
-                                    <div id="library-detail-empty" class="library-detail-empty">Select a transcription to view details.</div>
+                                    <div id="library-detail-empty" class="library-detail-empty">
+                                        <svg viewBox="0 0 68 48" width="68" height="48" stroke="currentColor" stroke-width="4" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M6 22v4m8-11v18m8-23v28m8-33v38m8-25v12m8-19v26m8-21v16m8-10v4"/></svg>
+                                        <h2>С чего начнём?</h2>
+                                        <p>Запишите разговор или перетащите сюда аудио и видео.</p>
+                                        <div><button data-open="record" class="studio-primary">Запись</button> <button data-open="upload">Импорт файлов</button></div>
+                                    </div>
                                     <div id="library-detail-content" class="hidden">
                                         <div class="library-detail-header">
                                             <div class="library-detail-meta">
                                                 <div class="library-title-row">
                                                     <h4 id="library-detail-title"></h4>
-                                                    <button id="library-rename-btn" class="btn-icon" title="Rename">✏️</button>
+                                                    <button id="library-rename-btn" class="btn-icon" title="Переименовать">✎</button>
                                                 </div>
                                                 <div id="library-rename-form" class="library-rename-form hidden">
                                                     <input id="library-rename-input" class="form-control" type="text" placeholder="Enter new title…">
-                                                    <button id="library-rename-save-btn" class="btn btn-primary btn-small">Save</button>
-                                                    <button id="library-rename-cancel-btn" class="btn btn-secondary btn-small">Cancel</button>
+                                                    <button id="library-rename-save-btn" class="btn btn-primary btn-small">Сохранить</button>
+                                                    <button id="library-rename-cancel-btn" class="btn btn-secondary btn-small">Отмена</button>
                                                 </div>
                                                 <div class="library-detail-info">
                                                     <span id="library-detail-date" class="library-meta-tag"></span>
@@ -663,26 +684,37 @@
                                                 </div>
                                                 <div class="library-labels-row">
                                                     <div id="library-detail-labels" class="library-labels"></div>
-                                                    <button id="library-edit-tags-btn" class="btn-icon" title="Edit tags">🏷️</button>
+                                                    <button id="library-edit-tags-btn" class="btn-icon" title="Изменить теги">+ Теги</button>
                                                 </div>
                                                 <div id="library-tags-form" class="library-tags-form hidden">
                                                     <div id="library-tags-list" class="library-tags-edit-list"></div>
                                                     <div class="library-tags-add-row">
                                                         <input id="library-tag-input" class="form-control" type="text" placeholder="Add tag…">
-                                                        <button id="library-tag-add-btn" class="btn btn-secondary btn-small">Add</button>
+                                                        <button id="library-tag-add-btn" class="btn btn-secondary btn-small">Добавить</button>
                                                     </div>
                                                     <div class="library-tags-actions">
-                                                        <button id="library-tags-save-btn" class="btn btn-primary btn-small">Save tags</button>
-                                                        <button id="library-tags-cancel-btn" class="btn btn-secondary btn-small">Cancel</button>
+                                                        <button id="library-tags-save-btn" class="btn btn-primary btn-small">Сохранить теги</button>
+                                                        <button id="library-tags-cancel-btn" class="btn btn-secondary btn-small">Отмена</button>
                                                     </div>
                                                 </div>
                                             </div>
                                             <div class="library-detail-actions">
-                                                <button id="library-resume-btn" class="btn btn-primary btn-small hidden">↻ Resume</button>
-                                                <button id="library-copy-btn" class="btn btn-secondary btn-small">📋 Copy</button>
-                                                <button id="library-delete-btn" class="btn btn-danger btn-small">🗑️ Delete</button>
+                                                <button id="studio-star" aria-label="В избранное" aria-pressed="false">☆</button>
+                                                <button id="library-resume-btn" class="btn btn-primary btn-small hidden">Продолжить</button>
+                                                <button id="library-copy-btn" class="btn btn-secondary btn-small">Копировать текст</button>
+                                                <button id="library-delete-btn" class="btn btn-danger btn-small">Удалить</button>
                                             </div>
                                         </div>
+                                        <div id="studio-partial" role="status" hidden></div>
+                                        <nav class="studio-tabs" aria-label="Раздел материала">
+                                            <button data-view="text">Текст</button>
+                                            <button data-view="summary">Итоги</button>
+                                            <button data-view="versions">Версии</button>
+                                            <button data-view="ai">AI-студия</button>
+                                            <button data-view="notes">Заметки</button>
+                                        </nav>
+                                        <div id="studio-message" role="status"></div>
+                                        <section data-panel="summary" hidden>
                                         <div id="library-meta-error" class="library-meta-error hidden">
                                             <span class="library-meta-error-icon">⚠️</span>
                                             <span id="library-meta-error-text">AI meta generation failed</span>
@@ -690,10 +722,10 @@
                                         </div>
                                         <div class="library-detail-summary">
                                             <div class="library-summary-header">
-                                                <strong>Summary:</strong>
+                                                <strong>Саммари</strong>
                                                 <button id="library-regenerate-btn" class="btn-icon" title="Regenerate AI meta (title, summary, labels)">🔄</button>
                                             </div>
-                                            <p id="library-detail-summary-text"></p>
+
                                             <div class="call-actions">
                                                 <label for="summary-model">Модель саммари</label>
                                                 <select id="summary-model" class="form-control" disabled><option value="">Codex CLI</option></select>
@@ -715,14 +747,26 @@
                                                 </details>
                                                 <button id="call-save" class="btn btn-primary btn-small" type="submit">Сохранить через Codex</button>
                                             </form>
-                                            <small class="call-privacy">Codex получит текст звонка. При загрузке он также прочитает контекст раздела. В базе сохранятся заметка и выдержки.</small>
+                                            <small class="call-privacy">Codex получит текст материала. При загрузке он также прочитает контекст раздела. В базе сохранятся заметка и выдержки.</small>
                                             <div id="call-result" role="status"></div>
                                         </div>
-                                        <!-- Meeting Notes Section -->
+                                        <p id="studio-stale" hidden>Итоги относятся к другой версии. Создайте саммари заново для основной версии.</p>
+                                        <p id="library-detail-summary-text"></p>
+                                        <div id="studio-actions"></div>
+                                        <button id="studio-copy-summary">Копировать итоги</button>
+                                        </section>
+                                        <section data-panel="versions" hidden>
+                                            <div id="studio-versions"></div>
+                                        </section>
+                                        <section data-panel="ai" id="studio-ai" hidden></section>
+                                        <section data-panel="notes" hidden>
+                                            <label>Коллекция<input id="studio-folder" placeholder="Например, Интервью" maxlength="80"></label>
+                                            <label>Мои заметки<textarea id="studio-notes" rows="7" placeholder="Заметки к материалу"></textarea></label>
+                                            <small id="studio-note-status" role="status"></small>
                                         <div class="library-meeting-notes-section">
                                             <div class="library-meeting-notes-header" id="library-meeting-notes-toggle">
                                                 <span class="meeting-notes-expand-icon" id="meeting-notes-expand-icon">▶</span>
-                                                <strong>Meeting Notes</strong>
+                                                <strong>Протокол встречи</strong>
                                                 <span id="meeting-notes-status-badge" class="meeting-notes-badge hidden">Generated</span>
                                             </div>
                                             <div id="library-meeting-notes-body" class="library-meeting-notes-body hidden">
@@ -733,7 +777,7 @@
                                                             <label for="meeting-notes-provider">Provider:</label>
                                                             <select id="meeting-notes-provider" class="form-control form-control-sm">
                                                                 <option value="claude">Claude CLI</option>
-                                                                <option value="ollama">Ollama (Local)</option>
+                                                                <option value="ollama">Ollama (локально)</option>
                                                                 <option value="codex">Codex CLI</option>
                                                             </select>
                                                         </div>
@@ -760,7 +804,7 @@
                                                             <textarea id="meeting-notes-preprompt" class="form-control form-control-sm" rows="2" placeholder="e.g. This is a 1-on-1 between Alex and Maria about Q2 planning..."></textarea>
                                                         </div>
                                                     </div>
-                                                    <button id="meeting-notes-generate-btn" class="btn btn-primary btn-small">Generate Meeting Notes</button>
+                                                    <button id="meeting-notes-generate-btn" class="btn btn-primary btn-small">Создать протокол</button>
                                                 </div>
                                                 <!-- Notes display (shown when notes exist) -->
                                                 <div id="meeting-notes-display" class="meeting-notes-display hidden">
@@ -769,7 +813,7 @@
                                                     </div>
                                                     <div id="meeting-notes-content" class="meeting-notes-content"></div>
                                                     <div class="meeting-notes-display-actions">
-                                                        <button id="meeting-notes-copy-btn" class="btn btn-secondary btn-small">📋 Copy Notes</button>
+                                                        <button id="meeting-notes-copy-btn" class="btn btn-secondary btn-small">Копировать текст Notes</button>
                                                         <button id="meeting-notes-regenerate-btn" class="btn btn-secondary btn-small">🔄 Regenerate</button>
                                                         <button id="meeting-notes-delete-btn" class="btn btn-danger btn-small">🗑️ Delete Notes</button>
                                                     </div>
@@ -787,8 +831,14 @@
                                             </div>
                                         </div>
 
-                                        <div class="library-detail-text-section">
-                                            <strong>Transcription:</strong>
+                                        </section>
+                                        <div class="library-detail-text-section" data-panel="text">
+                                            <div class="studio-row">
+                                                <span id="studio-source"></span>
+                                                <button id="studio-edit">Открыть в редакторе</button>
+                                            </div>
+                                            <audio controls id="studio-audio" preload="metadata" hidden></audio>
+                                            <div id="studio-segments"></div>
                                             <pre id="library-detail-text" class="library-detail-text"></pre>
                                         </div>
                                     </div>
@@ -796,7 +846,28 @@
                             </div>
                         </div>
                     </div>
+                    <section id="studio-questions" hidden>
+                        <div class="studio-row"><h2>Вопрос по материалам</h2><button id="studio-questions-close">Закрыть</button></div>
+                        <div id="studio-questions-body"></div>
+                    </section>
+                    <section id="studio-tasks" hidden>
+                        <div class="studio-row"><h2>Задачи по встречам</h2><button id="studio-tasks-close">Закрыть</button></div>
+                        <div id="studio-task-list"></div>
+                    </section>
                 </div>
+                <aside id="studio-inspector" hidden>
+                    <div class="studio-row"><h3>Новый запуск</h3><button id="studio-collapse" aria-label="Закрыть параметры">×</button></div>
+                    <div id="studio-target" hidden>
+                        <label>Параметры для<select id="studio-target-select"></select></label>
+                        <button id="studio-target-reset" hidden>Вернуть общие параметры</button>
+                    </div>
+                    <div id="studio-profiles"></div>
+                    <div id="studio-reprocess" hidden>
+                        <div data-proofread="reprocess"></div>
+                        <button id="studio-run" class="studio-primary">Создать полную версию</button>
+                        <small id="studio-explanation"></small>
+                    </div>
+                </aside>
             </div>
         </main>
 
@@ -804,10 +875,10 @@
             <div class="footer-content">
                 <div class="status-info">
                     <span id="status-text">Ready</span>
-                    <button id="stop-transcription-btn" class="btn btn-danger hidden" type="button">Stop transcription</button>
+                    <button id="stop-transcription-btn" class="btn btn-danger hidden" type="button">Остановить обработку</button>
                 </div>
                 <div class="app-info">
-                    <span>Powered by OpenAI Whisper</span>
+                    <span id="studio-watch">Whisper · локально</span>
                 </div>
             </div>
         </footer>
@@ -971,7 +1042,7 @@
     <div id="template-modal" class="modal-container hidden">
         <div class="modal-content template-modal-content">
             <div class="modal-header">
-                <h3 class="modal-title">Refinement Templates</h3>
+                <h3 class="modal-title">Шаблоны обработки</h3>
                 <button id="close-template-modal-btn" class="btn-icon">✕</button>
             </div>
             <div class="modal-body">
@@ -1015,7 +1086,7 @@
                             </div>
                             <div class="template-editor-actions">
                                 <button id="save-template-btn" class="btn btn-primary">Save Template</button>
-                                <button id="cancel-template-edit-btn" class="btn btn-secondary">Cancel</button>
+                                <button id="cancel-template-edit-btn" class="btn btn-secondary">Отмена</button>
                                 <button id="delete-template-btn" class="btn btn-danger">Delete</button>
                             </div>
                         </div>
@@ -1037,7 +1108,7 @@
                 <p class="warning-text">This action cannot be undone.</p>
                 <div class="confirmation-actions">
                     <button id="confirm-delete-btn" class="btn btn-danger">Delete Template</button>
-                    <button id="cancel-delete-btn" class="btn btn-secondary">Cancel</button>
+                    <button id="cancel-delete-btn" class="btn btn-secondary">Отмена</button>
                 </div>
             </div>
         </div>

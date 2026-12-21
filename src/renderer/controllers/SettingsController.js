@@ -182,7 +182,6 @@ export class SettingsController {
                 gpuDevice
             };
             
-            console.log('Saving settings:', settings);
             
             // Save settings via IPC
             const result = await window.electronAPI.setConfig(settings);
@@ -203,6 +202,8 @@ export class SettingsController {
                 }
             }
 
+            window.studioProfiles?.setDefaults(settings);
+            if (window.studioProfiles) await this.checkWhisperStatus();
             // Basic Whisper settings (including language/translate) are now
             // persisted. Mirror into the Recording-screen copies immediately so
             // they stay in sync even if later section saves fail.
@@ -232,7 +233,7 @@ export class SettingsController {
     async loadSettings() {
         try {
             const settings = await window.electronAPI.getConfig();
-            console.log('Loaded settings:', settings);
+            window.studioProfiles?.setDefaults(settings);
             
             // Update UI with settings
             if (settings.model) {
@@ -375,7 +376,7 @@ export class SettingsController {
                 return;
             }
             
-            UIHelpers.setText(statusText, 'Checking...');
+            UIHelpers.setText(statusText, 'Проверка…');
             statusElement.className = 'status-indicator';
             UIHelpers.hide(setupButton);
             
@@ -383,12 +384,13 @@ export class SettingsController {
             const testResult = await window.electronAPI.testWhisper();
             
             if (testResult.success) {
-                UIHelpers.setText(statusText, 'Local Whisper is ready');
+                UIHelpers.setText(statusText, 'Whisper готов');
                 statusElement.className = 'status-indicator success';
                 
                 // Update model options with available models
                 if (testResult.details && testResult.details.availableModels) {
                     this.updateModelOptions(testResult.details.availableModels);
+                    window.studioProfiles?.installedModels(testResult.details.availableModels);
                 }
             } else {
                 UIHelpers.setText(statusText, testResult.message || 'Local Whisper not available');
@@ -452,7 +454,7 @@ export class SettingsController {
      */
     getDefaultModels() {
         return [
-            { name: 'tiny', size: '39M', description: 'Tiny model - fastest, least accurate' },
+            { name: 'tiny', size: '39M', description: 'Tiny · быстрый вариант для пробных запусков' },
             { name: 'tiny.en', size: '39M', description: 'Tiny English-only model' },
             { name: 'base', size: '74M', description: 'Base model - good balance of speed and accuracy' },
             { name: 'base.en', size: '74M', description: 'Base English-only model' },
@@ -460,7 +462,7 @@ export class SettingsController {
             { name: 'small.en', size: '244M', description: 'Small English-only model' },
             { name: 'medium', size: '769M', description: 'Medium model - high accuracy' },
             { name: 'medium.en', size: '769M', description: 'Medium English-only model' },
-            { name: 'large', size: '1550M', description: 'Large model - highest accuracy, slowest' },
+            { name: 'large', size: '1550M', description: 'Large · высокая точность, требует больше времени' },
             { name: 'turbo', size: '809M', description: 'Turbo model - optimized for speed' }
         ];
     }

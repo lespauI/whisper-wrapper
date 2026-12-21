@@ -1,12 +1,22 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 // Expose protected methods that allow the renderer process to use
 // the ipcRenderer without exposing the entire object
 contextBridge.exposeInMainWorld('electronAPI', {
     // File operations
     selectFile: () => ipcRenderer.invoke('dialog:openFile'),
+    authorizeDroppedFile: file => ipcRenderer.invoke('dialog:authorizeDroppedFile', webUtils.getPathForFile(file)),
     saveFile: (content, filename) => ipcRenderer.invoke('dialog:saveFile', content, filename),
   
+    studio: {
+        recording: (active, paused) => ipcRenderer.invoke('studio:recording', active, paused),
+        ready: kind => ipcRenderer.invoke('studio:ready', kind),
+        onControl: callback => {
+            const listener = (_, action) => callback(action);
+            ipcRenderer.on('studio:control', listener);
+            return () => ipcRenderer.removeListener('studio:control', listener);
+        }
+    },
     calls: {
         watch: enabled => ipcRenderer.invoke('calls:watch', enabled),
         recording: active => ipcRenderer.invoke('calls:recording', active),
@@ -18,6 +28,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         },
         domains: () => ipcRenderer.invoke('calls:domains'),
         models: () => ipcRenderer.invoke('calls:models'),
+        studioSettings: id => ipcRenderer.invoke('calls:studio-settings', id),
+        proofread: (id, options) => ipcRenderer.invoke('calls:proofread', id, options),
+        studioRun: (id, options) => ipcRenderer.invoke('calls:studio-run', id, options),
+        ask: options => ipcRenderer.invoke('calls:ask', options),
         preview: (id, action, domain, context) => ipcRenderer.invoke('calls:preview', id, action, domain, context),
         summarize: (id, model) => ipcRenderer.invoke('calls:summarize', id, model),
         save: (id, domain, context, model) => ipcRenderer.invoke('calls:save', id, domain, context, model)
@@ -37,7 +51,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   
     // Transcription
     cancelTranscription: () => ipcRenderer.invoke('transcription:cancel'),
-    transcribeFile: (filePath) => ipcRenderer.invoke('transcription:file', filePath),
+    transcribeFile: (filePath, options) => ipcRenderer.invoke('transcription:file', filePath, options),
     transcribeAudio: (audioData, prompt = null, options = {}) => ipcRenderer.invoke('transcription:audio', audioData, prompt, options),
     resumeTranscription: (historyId) => ipcRenderer.invoke('transcription:resume', historyId),
   
@@ -121,7 +135,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         update: (id, changes) => ipcRenderer.invoke('transcriptions:update', { id, changes }),
         delete: (id) => ipcRenderer.invoke('transcriptions:delete', { id }),
         reindex: () => ipcRenderer.invoke('transcriptions:reindex'),
-        regenerateMeta: (id) => ipcRenderer.invoke('transcriptions:regenerateMeta', { id })
+        regenerateMeta: (id) => ipcRenderer.invoke('transcriptions:regenerateMeta', { id }),
+        previewFile: (filePath, options) => ipcRenderer.invoke('transcriptions:previewFile', { ...options, filePath }),
+        reprocess: (id, options) => ipcRenderer.invoke('transcriptions:reprocess', { ...options, id }),
+        saveVersion: (id, text, baseVersionId) => ipcRenderer.invoke('transcriptions:saveVersion', { id, text, baseVersionId }),
+        selectVersion: (id, versionId) => ipcRenderer.invoke('transcriptions:selectVersion', { id, versionId })
     },
 
     // Meeting notes

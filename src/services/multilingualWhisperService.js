@@ -1,3 +1,4 @@
+const { progressRange } = require('./whisper-progress');
 const { WhisperServerWorker } = require('./whisperServerWorker');
 
 class PcmAudio {
@@ -167,11 +168,13 @@ class MultilingualWhisperService {
         const windows = [];
         const totalWindows = Math.ceil(audio.duration / 30);
         const reportDetection = () => {
+            settings.onProgress?.(0, 'detect', windows.length + '/' + totalWindows);
             if (windows.length % 10 === 0 || windows.length === totalWindows) {
                 report(`Language detection: ${windows.length}/${totalWindows} windows (${Math.round(windows.length / totalWindows * 100)}%)`);
             }
         };
         report(`Detecting languages: 0/${totalWindows} windows`);
+        settings.onProgress?.(0, 'detect', '0/' + totalWindows);
         for (let start = 0; start < audio.duration; start += 30) {
             const end = Math.min(start + 30, audio.duration);
             if (audio.isSilent(start, end)) {
@@ -245,13 +248,16 @@ class MultilingualWhisperService {
                 const end = Math.min(start + 600, section.end);
                 part++;
                 report(`Transcribing part ${part}/${totalParts} [${section.language}]: ${timestamp(start)}–${timestamp(end)}`);
+                const progress = progressRange(settings.onProgress, start, end, audio.duration);
+                progress?.(0, 'decode');
                 const result = await decoder.infer(audio.slice(start, end), {
                     language: section.language, translate: !!options.translate,
                     prompt: options.prompt || '', carry_initial_prompt: false,
                     response_format: 'verbose_json', no_language_probabilities: true,
                     max_context: options.prompt ? 48 : 0, max_len: 1000000, token_timestamps: false,
                     best_of: 5, beam_size: 5, temperature: 0, temperature_inc: options.recovery ? 0.2 : 0
-                });
+                }, progress);
+                progress?.(100, 'decode');
                 if (!Array.isArray(result.segments)) throw new Error('Whisper returned invalid transcription segments');
                 for (const segment of result.segments) {
                     if (!Number.isFinite(segment.start) || !Number.isFinite(segment.end) || segment.end < segment.start || typeof segment.text !== 'string') {

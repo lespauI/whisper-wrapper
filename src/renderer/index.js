@@ -3,6 +3,7 @@
  * Initializes the modular Whisper Wrapper application
  */
 
+import { Studio } from './controllers/Studio.js';
 import { App } from './app/App.js';
 
 // Initialize the application when DOM is loaded
@@ -15,6 +16,10 @@ document.addEventListener('DOMContentLoaded', () => {
         
         // Make app globally accessible for debugging and legacy compatibility
         window.whisperApp = app;
+        if (window._libraryController) {
+            window.studio = new Studio(app, window._libraryController);
+            window.studio.start().catch(error => app.controllers.status.showError(error.message));
+        }
         
         console.log('✅ Whisper Wrapper started successfully');
         

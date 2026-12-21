@@ -296,6 +296,7 @@ describe('OllamaService.generateTranscriptionMeta — integration (live Ollama)'
 
         jest.doMock('../../src/config', () => ({
             getAIRefinementSettings: () => ({
+                enabled: true,
                 endpoint: 'http://localhost:19999',
                 model: 'none',
                 timeoutSeconds: 1
@@ -305,6 +306,6 @@ describe('OllamaService.generateTranscriptionMeta — integration (live Ollama)'
         const ollamaService = require('../../src/services/ollamaService');
         const result = await ollamaService.generateTranscriptionMeta('Some text');
 
-        expect(result).toEqual({ title: '', summary: '', labels: [], metaFailed: false });
+        expect(result).toEqual({ title: '', summary: '', labels: [], metaFailed: true, metaError: 'connect ECONNREFUSED' });
     });
 });

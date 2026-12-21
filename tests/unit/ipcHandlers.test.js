@@ -666,6 +666,23 @@ describe('IPCHandlers', () => {
     });
 
     describe('handleSetConfig', () => {
+        it('accepts only installed GigaAM without checking the Whisper download catalog', async () => {
+            const gigaam = require('../../src/services/gigaamService');
+            const installed = jest.spyOn(gigaam, 'isInstalled').mockReturnValue(false);
+            const settings = { model: 'gigaam-v4' };
+            try {
+                await expect(handlers.handleSetConfig({}, settings)).rejects.toThrow('setup-gigaam');
+                expect(config.setSimplified).not.toHaveBeenCalled();
+                installed.mockReturnValue(true);
+                await expect(handlers.handleSetConfig({}, settings)).resolves.toEqual({ success: true });
+                expect(config.setSimplified).toHaveBeenCalledWith(settings);
+                expect(mockTranscriptionService.updateSettings).toHaveBeenCalledWith(settings);
+                expect(mockTranscriptionService.testConnection).not.toHaveBeenCalled();
+            } finally {
+                installed.mockRestore();
+            }
+        });
+
         it('should set simplified configuration when model exists locally', async () => {
             const newConfig = {
                 model: 'small',

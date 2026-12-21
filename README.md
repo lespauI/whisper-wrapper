@@ -44,6 +44,20 @@ A Node.js desktop application that provides a user-friendly interface for OpenAI
    npm start
    ```
 
+### Optional GigaAM v4 on Apple Silicon
+
+To add [GigaAM v4 RNN-T via MLX](https://github.com/aystream/gigaam-mlx) on a Mac with Python 3.12, Git, FFmpeg and macOS sandbox-exec, run the following command from the project directory.
+
+```bash
+bash scripts/setup-gigaam.sh
+```
+
+Setup downloads the Python runtime packages from GitHub and PyPI and verifies the recognition and voice detection files from Hugging Face. It keeps the virtual environment and weights in `~/Library/Application Support/Whisper Wrapper/gigaam-v4-mlx`. It does not install PyTorch or change the selected Whisper model.
+
+In **Профили → Модель**, choose **GigaAM v4 (MLX)** for the current task. To change the global model, open **Общие настройки → Движок**, select **GigaAM v4 (MLX · RU / EN)** and save. GigaAM recognizes Russian and English automatically on the Mac. It uses its own voice detection and Apple GPU settings. Select a Whisper model again to restore the language, translation, prompt and performance controls.
+
+The app starts the MLX decoder and its FFmpeg child with network access denied. Missing weights require running setup again. Optional AI refinement and summaries have separate provider settings.
+
 ## Usage
 
 ### Whisper Studio prototype on macOS

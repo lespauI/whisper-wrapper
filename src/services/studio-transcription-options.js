@@ -1,6 +1,8 @@
 const { whisper } = require('../config/default');
 
-const modelNames = new Set(whisper.availableModels.map(model => model.name));
+const gigaam = require('./gigaamService');
+
+const modelNames = new Set([gigaam.model, ...whisper.availableModels.map(model => model.name)]);
 const integerIn = (minimum, maximum) => value => Number.isInteger(value) && value >= minimum && value <= maximum;
 const isBoolean = value => typeof value === 'boolean';
 const validators = {
@@ -30,6 +32,7 @@ function transcriptionSettings(defaults, overrides = {}, installed = () => []) {
         }
         settings[key] = value;
     }
+    if (settings.model === gigaam.model) return { model: gigaam.model, language: 'auto' };
     return settings;
 }
 

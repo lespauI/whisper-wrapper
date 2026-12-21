@@ -81,11 +81,11 @@ export class StudioProfiles {
             <label id="studio-profile-name-field">Имя профиля<input id="studio-profile-name" maxlength="${NAME_LIMIT}"></label>
             <label><input id="studio-profile-default" type="checkbox"> <span></span></label>
             <div class="studio-fields">
-                ${select('Whisper', 'model', Object.fromEntries(MODELS.map(model => [model, model])))}
+                ${select('Модель', 'model', Object.fromEntries(MODELS.map(model => [model, model])))}
                 ${select('Язык', 'language', LANGUAGES)}
             </div>
             <label>Словарь Whisper<textarea name="initialPrompt" rows="2" spellcheck="false" maxlength="${PROMPT_LIMIT}" placeholder="Термины и имена"></textarea></label>
-            <details>
+            <details id="studio-profile-performance">
                 <summary>Производительность и язык</summary>
                 <div class="studio-fields">
                     ${select('Ускорение', 'useGpu', { true: 'GPU', false: 'CPU' })}
@@ -214,6 +214,7 @@ export class StudioProfiles {
             if (validators[name] === boolean) parsed = value === 'true';
             if (validators[name](parsed)) options[name] = parsed;
         }
+        if (name === 'model') this.updateModelControls();
         this.changed();
     }
 
@@ -312,10 +313,26 @@ export class StudioProfiles {
         this.render();
     }
 
-    setDefaults({ model, language }) {
+    updateModelControls() {
+        const model = this.root.querySelector('[name="model"]');
+        this.ensureOption(model, 'gigaam-v4');
+        const option = model.querySelector('[value="gigaam-v4"]');
+        option.disabled = !this.gigaamInstalled;
+        option.textContent = this.gigaamInstalled ? 'GigaAM v4 (MLX)' : 'GigaAM v4 (MLX · не установлена)';
+        const isGigaam = (model.value || this.defaultModel) === 'gigaam-v4';
+        for (const field of ['language', 'initialPrompt']) {
+            this.root.querySelector('[name="' + field + '"]').closest('label').hidden = isGigaam;
+        }
+        this.root.querySelector('#studio-profile-performance').hidden = isGigaam;
+    }
+
+    setDefaults({ model, language, gigaamInstalled }) {
+        this.defaultModel = model;
+        if (gigaamInstalled !== undefined) this.gigaamInstalled = gigaamInstalled;
+        this.updateModelControls();
         const name = key => this.root.querySelector('[name="' + key + '"]').options[0];
         name('model').textContent = model ? model + ' · общ.' : INHERIT;
-        name('language').textContent = (LANGUAGES[language || 'auto'] || language) + ' · общ.';
+        if (language !== undefined) name('language').textContent = (LANGUAGES[language || 'auto'] || language) + ' · общ.';
     }
 
     render() {
@@ -348,11 +365,12 @@ export class StudioProfiles {
         if (this.installed) {
             for (const name of this.installed) this.ensureOption(model, name);
             for (const option of model.options) {
-                if (!option.value) continue;
+                if (!option.value || option.value === 'gigaam-v4') continue;
                 option.disabled = !this.installed.has(option.value);
                 option.textContent = option.value + (option.disabled ? ' · загрузите в настройках' : '');
             }
         }
+        this.updateModelControls();
     }
 
     ensureOption(selectField, value) {

@@ -170,7 +170,8 @@ export class SettingsController {
             const flashAttn = UIHelpers.isChecked('#flash-attn-checkbox');
             const gpuDevice = parseInt(UIHelpers.getValue('#gpu-device-select') || '0');
             
-            const settings = {
+            // The MLX decoder auto-detects Russian/English. Leave all Whisper options intact.
+            const settings = model === 'gigaam-v4' ? { model } : {
                 model,
                 language,
                 threads,
@@ -208,9 +209,11 @@ export class SettingsController {
             // persisted. Mirror into the Recording-screen copies immediately so
             // they stay in sync even if later section saves fail.
             const recordLangEl = UIHelpers.getElementById('record-language-select');
-            if (recordLangEl) recordLangEl.value = languageUi;
+            const isGigaam = model === 'gigaam-v4';
+            document.getElementById('record-language-settings')?.classList.toggle(CSS_CLASSES.HIDDEN, isGigaam);
+            if (!isGigaam && recordLangEl) recordLangEl.value = languageUi;
             const recordTranslateEl = UIHelpers.getElementById('record-translate-checkbox');
-            if (recordTranslateEl) recordTranslateEl.checked = translate;
+            if (!isGigaam && recordTranslateEl) recordTranslateEl.checked = translate;
 
             // Save AI Refinement settings
             await this.saveAIRefinementSettings();
@@ -389,7 +392,7 @@ export class SettingsController {
                 
                 // Update model options with available models
                 if (testResult.details && testResult.details.availableModels) {
-                    this.updateModelOptions(testResult.details.availableModels);
+                    await this.updateModelOptions(testResult.details.availableModels);
                     window.studioProfiles?.installedModels(testResult.details.availableModels);
                 }
             } else {
@@ -418,13 +421,12 @@ export class SettingsController {
         const modelSelect = UIHelpers.getElementById('model-select');
         if (!modelSelect) return;
         
-        // Clear existing options
-        modelSelect.innerHTML = '';
-        
-        // Get default models from configuration or use fallback
+        let selected = modelSelect.value;
         let modelsToUse;
         try {
             const config = await window.electronAPI.getConfig();
+            selected = config.model || selected;
+            this.gigaamInstalled = config.gigaamInstalled === true;
             modelsToUse = config.whisper?.availableModels || this.getDefaultModels();
         } catch (error) {
             console.warn('Could not load models from config, using defaults:', error);
@@ -439,6 +441,7 @@ export class SettingsController {
             });
         }
         
+        modelSelect.replaceChildren();
         modelsToUse.forEach(model => {
             const option = document.createElement('option');
             option.value = model.name;
@@ -447,6 +450,14 @@ export class SettingsController {
             option.title = model.description;
             modelSelect.appendChild(option);
         });
+        const gigaam = document.createElement('option');
+        gigaam.value = 'gigaam-v4';
+        gigaam.disabled = !this.gigaamInstalled;
+        gigaam.textContent = this.gigaamInstalled ? 'GigaAM v4 (MLX · RU / EN) ✓' : 'GigaAM v4 (MLX · не установлена)';
+        gigaam.title = this.gigaamInstalled ? 'Локально на Apple Silicon' : 'На Apple Silicon запустите bash scripts/setup-gigaam.sh';
+        modelSelect.appendChild(gigaam);
+        if (selected) modelSelect.value = selected;
+        this.updateModelDescription(modelSelect.value);
     }
 
     /**
@@ -474,6 +485,17 @@ export class SettingsController {
         const descriptionElement = UIHelpers.getElementById('model-description');
         if (!descriptionElement) return;
         
+        const isGigaam = modelName === 'gigaam-v4';
+        document.querySelectorAll('[data-whisper-only], #model-info-btn').forEach(element => {
+            element.classList.toggle(CSS_CLASSES.HIDDEN, isGigaam);
+        });
+        if (isGigaam) {
+            descriptionElement.textContent = this.gigaamInstalled
+                ? 'Локально на Apple Silicon. Русская и английская речь распознаются автоматически. Перевод и словарь недоступны.'
+                : 'GigaAM v4 недоступна. На Apple Silicon запустите bash scripts/setup-gigaam.sh или выберите Whisper.';
+            return;
+        }
+
         const models = this.getDefaultModels();
         const model = models.find(m => m.name === modelName);
         

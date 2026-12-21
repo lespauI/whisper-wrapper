@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const FileService = require('../services/fileService');
+const gigaam = require('../services/gigaamService');
 const TranscriptionService = require('../services/transcriptionService');
 const RecordingService = require('../services/recordingService');
 const TranscriptionStoreService = require('../services/transcriptionStoreService');
@@ -529,12 +530,8 @@ class IPCHandlers {
             // Get current configuration
             const currentConfig = this._transcriptionSettings(options?.processingOptions);
 
-            // Check if local Whisper is available
-            const isAvailable = this.transcriptionService.isAvailable();
-            console.log(`🤖 IPC: Local Whisper available: ${isAvailable}`);
-            
-            if (!isAvailable) {
-                console.log('❌ IPC: Local Whisper is not available');
+            if (!this.transcriptionService.isAvailable(currentConfig.model)) {
+                if (currentConfig.model === gigaam.model) throw new Error(gigaam.setupMessage);
                 throw new Error('Local Whisper is not available. Please run the setup script first.');
             }
 
@@ -672,8 +669,8 @@ class IPCHandlers {
             // Get current configuration
             const currentConfig = this._transcriptionSettings(options?.processingOptions);
 
-            // Check if local Whisper is available
-            if (!this.transcriptionService.isAvailable()) {
+            if (!this.transcriptionService.isAvailable(currentConfig.model)) {
+                if (currentConfig.model === gigaam.model) throw new Error(gigaam.setupMessage);
                 throw new Error('Local Whisper is not available. Please run the setup script first.');
             }
 
@@ -856,6 +853,7 @@ class IPCHandlers {
             const silenceIndicator = typeof config.get === 'function' ? config.get('recording.silenceIndicator') : (config.recording && config.recording.silenceIndicator);
             return {
                 ...base,
+                gigaamInstalled: gigaam.isInstalled(),
                 vad,
                 recording: {
                     captureMode: config.get?.('recording.captureMode', 'microphone'),
@@ -870,8 +868,9 @@ class IPCHandlers {
 
     async handleSetConfig(event, newConfig) {
         try {
-            // Test local Whisper if model is specified
-            if (newConfig.model) {
+            if (newConfig.model === gigaam.model) {
+                if (!gigaam.isInstalled()) throw new Error(gigaam.setupMessage);
+            } else if (newConfig.model) {
                 const testService = new TranscriptionService();
                 const testResult = await testService.testConnection();
                 

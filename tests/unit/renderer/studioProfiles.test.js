@@ -327,3 +327,24 @@ test('protects stored profiles against malformed storage and duplicate names', (
     expect(profiles.status.textContent).toContain('Не удалось прочитать');
     expect(window.localStorage.getItem(key)).toBe('invalid');
 });
+
+test('offers installed GigaAM per task and restores Whisper controls on switching back', () => {
+    const model = root.querySelector('[name="model"]');
+    const language = root.querySelector('[name="language"]').closest('label');
+    expect(model.querySelector('[value="gigaam-v4"]').disabled).toBe(true);
+    profiles.setDefaults({ model: 'base', gigaamInstalled: true });
+    profiles.installedModels([{ name: 'base' }]);
+    expect(model.querySelector('[value="gigaam-v4"]').disabled).toBe(false);
+    input('[name="model"]', 'gigaam-v4');
+    expect(profiles.getOptions()).toEqual({ model: 'gigaam-v4' });
+    expect(language.hidden).toBe(true);
+    expect(root.querySelector('#studio-profile-performance').hidden).toBe(true);
+    profiles.setContext('record');
+    expect(language.hidden).toBe(false);
+    profiles.setDefaults({ model: 'gigaam-v4' });
+    expect(language.hidden).toBe(true);
+    expect(root.querySelector('#studio-profile-capture').hidden).toBe(false);
+    input('[name="model"]', 'base');
+    expect(language.hidden).toBe(false);
+    expect(window.electronAPI.setConfig).not.toHaveBeenCalled();
+});

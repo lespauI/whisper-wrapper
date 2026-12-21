@@ -13,7 +13,7 @@ export class BasePage {
   }
 
   async waitForAppLoad() {
-    await expect(this.page.locator('.app-title')).toContainText('Whisper Wrapper');
+    await expect(this.page.locator('.app-title')).toContainText('Whisper Studio');
   }
 
   // Common selectors

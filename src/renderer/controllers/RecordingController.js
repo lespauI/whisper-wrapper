@@ -468,6 +468,7 @@ export class RecordingController {
             if (elCaptureMode) elCaptureMode.value = captureMode;
             await this._updateCaptureModeUI(captureMode);
 
+            document.getElementById('record-language-settings')?.classList.toggle(CSS_CLASSES.HIDDEN, cfg?.model === 'gigaam-v4');
             const persistedLang = cfg && cfg.language;
             const langUi = (!persistedLang || persistedLang === 'auto') ? '' : persistedLang;
             const persistedTranslate = !!(cfg && cfg.translate);

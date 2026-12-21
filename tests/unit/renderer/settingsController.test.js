@@ -96,6 +96,35 @@ describe('SettingsController – AI Refinement persistence', () => {
         delete global.document;
     });
 
+    test('MLX is opt-in and switching back restores the Whisper controls', async () => {
+        const api = window.electronAPI;
+        api.getConfig.mockResolvedValue({ model: 'large', language: 'ru', gigaamInstalled: true });
+        await controller.openSettings();
+        const select = document.getElementById('model-select');
+        expect(select.value).toBe('large');
+        const choose = model => {
+            select.value = model;
+            select.dispatchEvent(new window.Event('change'));
+        };
+        choose('gigaam-v4');
+        expect(document.getElementById('model-description').textContent).toContain('Локально');
+        expect(document.querySelector('.performance-card').classList.contains('hidden')).toBe(true);
+        await controller.saveSettings();
+        expect(api.setConfig).toHaveBeenCalledWith({ model: 'gigaam-v4' });
+        expect(document.getElementById('record-language-settings').classList.contains('hidden')).toBe(true);
+        choose('large');
+        expect(document.querySelector('.performance-card').classList.contains('hidden')).toBe(false);
+        expect(document.getElementById('language-select').value).toBe('ru');
+        await controller.saveSettings();
+        expect(api.setConfig).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'large', language: 'ru' }));
+        expect(document.getElementById('record-language-settings').classList.contains('hidden')).toBe(false);
+    });
+
+    test('an uninstalled MLX model cannot be selected as a Whisper download', async () => {
+        await controller.updateModelOptions();
+        expect(document.querySelector('#model-select option[value="gigaam-v4"]').disabled).toBe(true);
+    });
+
     test('loads enabled=true from { success, settings } wrapper into the checkbox', async () => {
         await controller.loadAIRefinementSettings();
 

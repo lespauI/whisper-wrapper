@@ -90,6 +90,7 @@ async function installElectronApiMock(page: Page, initial: ConfigState) {
         const s = w.__mockState;
         return Promise.resolve({
           model: s.whisper.defaultModel,
+          gigaamInstalled: true,
           language: s.whisper.defaultLanguage,
           threads: s.whisper.defaultThreads,
           translate: s.whisper.translate,
@@ -200,6 +201,23 @@ async function bootSettings(page: Page, state: ConfigState = DEFAULT_STATE) {
   await settingsPage.goto();
   return settingsPage;
 }
+
+test('GigaAM is optional and keeps the previous Whisper preferences', async ({ page }) => {
+  const panel = await bootSettings(page);
+  await panel.openSettings();
+  await expect(panel.modelSelect).toHaveValue('base');
+  await panel.modelSelect.selectOption('gigaam-v4');
+  await expect(panel.modelDescription).toContainText('Локально');
+  await expect(panel.languageSelect).toBeHidden();
+  await panel.saveSettings();
+  expect((await getMockState(page)).whisper).toEqual({ ...DEFAULT_STATE.whisper, defaultModel: 'gigaam-v4' });
+
+  await panel.openSettings();
+  await expect(panel.modelSelect).toHaveValue('gigaam-v4');
+  await panel.modelSelect.selectOption('base');
+  await expect(panel.languageSelect).toBeVisible();
+  await expect(panel.languageSelect).toHaveValue(DEFAULT_STATE.whisper.defaultLanguage);
+});
 
 test.describe('Settings panel — AI Refinement persistence', () => {
   test('checkbox reflects saved enabled=true on open', async ({ page }) => {

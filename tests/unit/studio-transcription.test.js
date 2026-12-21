@@ -44,6 +44,13 @@ describe('Whisper Studio transcription', () => {
         });
     });
 
+    test('uses GigaAM per task without forwarding Whisper prompts or translation settings', () => {
+        expect(handlers._transcriptionSettings({
+            model: 'gigaam-v4', language: 'en', translate: true, initialPrompt: 'Synthetic'
+        })).toEqual({ model: 'gigaam-v4', language: 'auto' });
+        expect(handlers._transcriptionSettings().model).toBe('base');
+    });
+
     afterEach(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
     function invoke(channel, ...args) {

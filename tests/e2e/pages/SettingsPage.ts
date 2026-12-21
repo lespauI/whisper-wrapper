@@ -58,7 +58,7 @@ export class SettingsPage extends BasePage {
     await this.settingsBtn.click();
     // The panel uses a class toggle, not display:none in its open state.
     await expect(this.settingsModal).toHaveClass(/visible/);
-    await expect(this.modalHeader).toContainText('Settings');
+    await expect(this.modalHeader).toContainText('Общие настройки');
   }
 
   async waitForModelsToLoad(timeout = 1000) {

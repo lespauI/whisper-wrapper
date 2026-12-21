@@ -3,6 +3,7 @@
  */
 
 const { LocalWhisperService } = require('./localWhisperService');
+const gigaam = require('./gigaamService');
 const TranscriptionFormatter = require('./transcriptionFormatter');
 const fs = require('fs');
 const os = require('os');
@@ -38,8 +39,8 @@ class TranscriptionService {
     /**
      * Check if local Whisper is available
      */
-    isAvailable() {
-        return this.localWhisper.isAvailable();
+    isAvailable(model = this.model) {
+        return model === gigaam.model ? gigaam.isInstalled() : this.localWhisper.isAvailable();
     }
 
     /**
@@ -47,8 +48,8 @@ class TranscriptionService {
      * @param {string} model - Model name
      */
     setModel(model) {
+        if (model !== gigaam.model) this.localWhisper.setModel(model);
         this.model = model;
-        this.localWhisper.setModel(model);
     }
 
     /**
@@ -105,15 +106,17 @@ class TranscriptionService {
         console.log(`📁 File path: ${filePath}`);
         
         try {
-            if (!this.isAvailable()) {
+            const model = options.model || this.model;
+            const useGigaam = model === gigaam.model;
+            if (!this.isAvailable(model)) {
+                if (useGigaam) throw new Error(gigaam.setupMessage);
                 console.log('❌ TranscriptionService: Local Whisper is not available');
                 throw new Error('Local Whisper is not available. Please run the setup script first.');
             }
 
-            const whisperOptions = {
-                signal: options.signal,
-                onProgress: options.onProgress,
-                model: options.model || this.model,
+            const common = { model, signal: options.signal, onProgress: options.onProgress };
+            const decodeOptions = useGigaam ? { ...common, language: 'auto' } : {
+                ...common,
                 language: options.language || this.language,
                 translate: options.translate || false,
                 threads: options.threads || 4,
@@ -125,23 +128,18 @@ class TranscriptionService {
             };
             
             // Only add initialPrompt if useInitialPrompt is true
-            if (whisperOptions.useInitialPrompt) {
-                whisperOptions.initialPrompt = options.initialPrompt ?? this.initialPrompt;
+            if (decodeOptions.useInitialPrompt) {
+                decodeOptions.initialPrompt = options.initialPrompt ?? this.initialPrompt;
             }
 
-            // Log initial prompt status
-            if (whisperOptions.initialPrompt && whisperOptions.useInitialPrompt) {
-                console.log(`🔤 TranscriptionService: Using initial prompt (${whisperOptions.initialPrompt.length} chars)`);
-            } else {
-                console.log('🔤 TranscriptionService: Initial prompt is DISABLED');
-            }
-            const decoderIdentity = this.localWhisper.getDecoderIdentity?.(whisperOptions.model, whisperOptions.language) || null;
-            const result = await transcribeResumableFile(filePath, whisperOptions,
-                this.localWhisper.transcribeFile.bind(this.localWhisper),
+            const decoderIdentity = useGigaam ? gigaam.decoderIdentity()
+                : this.localWhisper.getDecoderIdentity?.(model, decodeOptions.language) || null;
+            const transcribe = useGigaam ? gigaam.transcribeFile : this.localWhisper.transcribeFile.bind(this.localWhisper);
+            const result = await transcribeResumableFile(filePath, decodeOptions, transcribe,
                 this.checkpointRoot, decoderIdentity, persistSourceAudio);
             if (result.success === false) throw new Error(result.error || 'Decoder did not return a transcription');
             
-            console.log('🎯 TranscriptionService: Received result from LocalWhisperService:', {
+            console.log('🎯 TranscriptionService: Received local decoder result:', {
                 success: result.success,
                 textLength: result.text?.length || 0,
                 language: result.language,

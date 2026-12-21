@@ -42,6 +42,28 @@ describe('TranscriptionService', () => {
         mockLocalWhisper = service.localWhisper;
     });
 
+    it('routes GigaAM through resumable transcription without requiring Whisper or its prompts', async () => {
+        const gigaam = require('../../src/services/gigaamService');
+        jest.spyOn(gigaam, 'isInstalled').mockReturnValue(true);
+        jest.spyOn(gigaam, 'decoderIdentity').mockReturnValue({ engine: 'gigaam-v4' });
+        jest.spyOn(gigaam, 'transcribeFile').mockResolvedValue({
+            success: true, model: 'gigaam-v4', segments: [], text: '', language: 'auto'
+        });
+        try {
+            service.setModel('gigaam-v4');
+            expect(mockLocalWhisper.setModel).not.toHaveBeenCalled();
+            const result = await service.transcribeFile('sample.wav', { translate: true, initialPrompt: 'test' });
+            expect(result.model).toBe('gigaam-v4');
+            expect(gigaam.transcribeFile).toHaveBeenCalledWith('sample.wav', { model: 'gigaam-v4', language: 'auto' });
+            expect(mockLocalWhisper.transcribeFile).not.toHaveBeenCalled();
+            expect(transcribeResumableFile.mock.calls[0][4]).toEqual({ engine: 'gigaam-v4' });
+            service.setModel('large');
+            expect(mockLocalWhisper.setModel).toHaveBeenCalledWith('large');
+        } finally {
+            jest.restoreAllMocks();
+        }
+    });
+
     describe('constructor', () => {
         it('should initialize with default settings', () => {
             expect(service.model).toBe('base');

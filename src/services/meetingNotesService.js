@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const axios = require('axios');
+const { DEFAULT_CODEX_MODEL, runCodex } = require('./codexService');
 const config = require('../config');
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -390,7 +391,7 @@ class MeetingNotesService {
         case 'claude':
             return config.get('meetingNotes.claudeModel', 'claude-sonnet-4-20250514');
         case 'codex':
-            return config.get('meetingNotes.codexModel', '');
+            return config.get('meetingNotes.codexModel') || DEFAULT_CODEX_MODEL;
         default:
             return '';
         }
@@ -434,9 +435,7 @@ class MeetingNotesService {
     }
 
     async _generateWithCodex(prompt, model) {
-        const args = ['-q', prompt];
-        if (model) args.push('--model', model);
-        return this._runCLI('codex', args);
+        return runCodex(prompt, { model, timeout: config.get('meetingNotes.cliTimeoutSeconds', 600) * 1000 });
     }
 
     /**

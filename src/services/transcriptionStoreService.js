@@ -204,6 +204,20 @@ class TranscriptionStoreService {
     return entry;
   }
 
+    async saveCallResult(id, text, changes) {
+        const current = await this.get(id);
+        if (!current || current.text !== text) throw new Error('Transcription changed. Refresh the library.');
+        const previous = { ...current.entry };
+        Object.assign(current.entry, changes);
+        try {
+            this._saveIndex();
+        } catch (error) {
+            if (!changes.knowledge) this.index[this.index.indexOf(current.entry)] = previous;
+            throw error;
+        }
+        return current.entry;
+    }
+
     async updateResult(id, text, metadata = {}) {
         const entry = this.index.find(e => e.id === id);
         if (!entry) return null;
@@ -230,6 +244,7 @@ class TranscriptionStoreService {
                 resumeId: typeof metadata.resumeId === 'string' ? metadata.resumeId : null,
                 wordCount: text.trim().split(/\s+/).filter(Boolean).length,
                 summary: '',
+                knowledge: null,
                 labels: [],
                 metaStatus: 'pending',
                 metaError: ''

@@ -63,10 +63,11 @@ const { RecordingController } = require('../../../src/renderer/controllers/Recor
 
 function buildMockStream({ audioTracks = 1, videoTracks = 0 } = {}) {
     const tracks = [];
-    for (let i = 0; i < audioTracks; i++) tracks.push({ kind: 'audio', stop: jest.fn() });
+    for (let i = 0; i < audioTracks; i++) tracks.push({ kind: 'audio', readyState: 'live', stop: jest.fn() });
     for (let i = 0; i < videoTracks; i++) tracks.push({ kind: 'video', stop: jest.fn() });
 
     return {
+        removeTrack: jest.fn(),
         getTracks: jest.fn(() => tracks),
         getAudioTracks: jest.fn(() => tracks.filter((t) => t.kind === 'audio')),
         getVideoTracks: jest.fn(() => tracks.filter((t) => t.kind === 'video')),
@@ -107,7 +108,7 @@ function buildController() {
         getRecordingState: jest.fn().mockReturnValue({}),
         setRecordingState: jest.fn(),
     };
-    const statusController = { updateStatus: jest.fn() };
+    const statusController = { updateStatus: jest.fn(), showError: jest.fn() };
     const tabController = { switchTab: jest.fn() };
 
     global.window = global.window || {};
@@ -157,7 +158,62 @@ describe('RecordingController — system audio capture', () => {
         controller = buildController();
     });
 
+    it('dismisses the silence prompt on speech, ignores paused audio and releases the monitor', () => {
+        const processor = { connect: jest.fn(), disconnect: jest.fn() };
+        controller.audioContext = { sampleRate: 16000, createScriptProcessor: () => processor };
+        controller.microphone = { connect: jest.fn(), disconnect: jest.fn() };
+        controller.isRecording = true;
+        controller.showReminder = jest.fn();
+        controller.startMeetingMonitor();
+        const detect = require('../../../src/renderer/utils/vad/energyVAD.js').detect;
+        const frame = new Float32Array(320);
+        const feed = (count, isSpeech) => {
+            detect.mockReturnValue({ isSpeech });
+            for (let i = 0; i < count; i++) processor.onaudioprocess({ inputBuffer: { getChannelData: () => frame } });
+        };
+        controller.isPaused = true;
+        feed(3100, false);
+        expect(controller.showReminder).not.toHaveBeenCalled();
+        controller.isPaused = false;
+        feed(3000, false);
+        expect(controller.showReminder).toHaveBeenLastCalledWith('quiet');
+        feed(65, true);
+        expect(controller.showReminder).toHaveBeenLastCalledWith(false);
+        controller.offerStop('closed');
+        feed(3000, false);
+        feed(65, true);
+        expect(controller.showReminder).toHaveBeenLastCalledWith('closed');
+        expect(controller.showReminder).toHaveBeenCalledTimes(3);
+        controller.stopMeetingMonitor();
+        expect(processor.onaudioprocess).toBeNull();
+        expect(processor.disconnect).toHaveBeenCalled();
+        expect(controller.microphone.disconnect).toHaveBeenCalledWith(processor);
+        detect.mockReturnValue({ isSpeech: false, confidence: 0 });
+    });
+
     describe('_getSystemAudioStream', () => {
+        it('removes the video track while keeping headphone playback and live audio', async () => {
+            const stream = buildMockStream({ audioTracks: 1, videoTracks: 1 });
+            stream.getAudioTracks()[0].readyState = 'live';
+            stream.removeTrack = jest.fn();
+            navigator.mediaDevices.getDisplayMedia = jest.fn().mockResolvedValue(stream);
+            expect(await controller._getSystemAudioStream()).toBe(stream);
+            expect(navigator.mediaDevices.getDisplayMedia).toHaveBeenCalledWith({
+                video: true, audio: { suppressLocalAudioPlayback: false }, systemAudio: 'include'
+            });
+            expect(stream.getVideoTracks()[0].stop).toHaveBeenCalled();
+            expect(stream.removeTrack).toHaveBeenCalledWith(stream.getVideoTracks()[0]);
+            expect(stream.getAudioTracks()[0].stop).not.toHaveBeenCalled();
+        });
+
+        it('stops capture when macOS returns an ended loopback track', async () => {
+            const stream = buildMockStream();
+            stream.getAudioTracks()[0].readyState = 'ended';
+            navigator.mediaDevices.getDisplayMedia = jest.fn().mockResolvedValue(stream);
+            await expect(controller._getSystemAudioStream()).rejects.toThrow('No live system audio');
+            expect(stream.getAudioTracks()[0].stop).toHaveBeenCalled();
+        });
+
         it('throws when getAudioSources reports failure', async () => {
             global.window.electronAPI.getAudioSources.mockResolvedValue({
                 success: false,
@@ -211,6 +267,7 @@ describe('RecordingController — system audio capture', () => {
 
             expect(stream).toBe(mockStream);
             expect(mockStream.getVideoTracks()[0].stop).toHaveBeenCalled();
+            expect(mockStream.removeTrack).toHaveBeenCalledWith(mockStream.getVideoTracks()[0]);
         });
 
         it('passes the correct desktop capture constraints to getUserMedia', async () => {
@@ -285,6 +342,7 @@ describe('RecordingController — system audio capture', () => {
             const source = { connect: jest.fn() };
             const destination = { stream: buildMockStream() };
             const mockCtx = {
+                createAnalyser: jest.fn().mockReturnValue({ frequencyBinCount: 128 }),
                 createMediaStreamDestination: jest.fn().mockReturnValue(destination),
                 createMediaStreamSource: jest.fn().mockReturnValue(source),
                 createGain: jest.fn()
@@ -479,6 +537,35 @@ describe('RecordingController — system audio capture', () => {
 
             global.navigator.mediaDevices.getUserMedia.mockResolvedValue(stream);
         }
+
+        it.each(['Microphone', 'System audio'])('stops cleanly if %s ends during startup', async name => {
+            const mic = buildMockStream();
+            const system = buildMockStream();
+            stubStartRecording(controller, mic);
+            controller.captureMode = 'both';
+            controller._getSystemAudioStream = jest.fn().mockResolvedValue(system);
+            controller._getMixedStream = jest.fn().mockResolvedValue(buildMockStream());
+            controller.stopOngoingTranscription = jest.fn();
+            controller.stopVisualization = jest.fn();
+            controller.stopRecordingTimer = jest.fn();
+            controller.stopAutoSaveTimer = jest.fn();
+            controller.initializeAutoSaveSession.mockImplementation(async () => {
+                controller.mediaRecorder.state = 'recording';
+                const input = name === 'Microphone' ? mic : system;
+                input.getAudioTracks()[0].onended();
+            });
+            await controller.startRecording();
+            expect(controller.isRecording).toBe(false);
+            expect(controller.mediaRecorder.stop).toHaveBeenCalledTimes(1);
+            expect(controller.stopAutoSaveTimer).toHaveBeenCalledTimes(1);
+            expect(controller.startAutoSaveTimer).not.toHaveBeenCalled();
+            expect(controller.initializeOngoingTranscription).not.toHaveBeenCalled();
+            expect(controller.statusController.showError).toHaveBeenCalledWith(expect.stringContaining(name));
+            for (const input of [mic, system]) {
+                expect(input.getAudioTracks()[0].onended).toBeNull();
+                expect(input.getAudioTracks()[0].stop).toHaveBeenCalledTimes(1);
+            }
+        });
 
         it('uses getUserMedia for mic-only mode and assigns _micStream', async () => {
             const stream = buildMockStream({ audioTracks: 1 });

@@ -623,6 +623,16 @@ describe('IPCHandlers', () => {
         });
     });
 
+    it('saves and restores only supported capture modes', async () => {
+        config.get = jest.fn(key => key === 'recording.captureMode' ? 'both' : undefined);
+        config.set = jest.fn();
+        await handlers.handleSetConfig(null, { recording: { captureMode: 'both' } });
+        expect(config.set).toHaveBeenCalledWith('recording.captureMode', 'both');
+        expect((await handlers.handleGetConfig()).recording.captureMode).toBe('both');
+        await expect(handlers.handleSetConfig(null, { recording: { captureMode: 'bad' } })).rejects.toThrow('Invalid capture mode');
+        expect(config.set).toHaveBeenCalledTimes(1);
+    });
+
     describe('handleGetConfig', () => {
         it('should return simplified configuration', async () => {
             const mockConfig = {

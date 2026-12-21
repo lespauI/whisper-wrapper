@@ -70,10 +70,32 @@ class LibraryController {
         this.notesContextListInner = document.getElementById('meeting-notes-context-list-inner');
         this.notesPrePrompt = document.getElementById('meeting-notes-preprompt');
 
+        this.callJobs = new Map();
+        this.callMessages = new Map();
+        this.summaryButton = document.getElementById('call-summary');
+        this.knowledgeButton = document.getElementById('call-knowledge');
+        this.callForm = document.getElementById('call-form');
+        this.domain = document.getElementById('call-domain');
+        this.context = document.getElementById('call-context');
+        this.callResult = document.getElementById('call-result');
+        this.summaryModel = document.getElementById('summary-model');
+        this.knowledgeModel = document.getElementById('knowledge-model');
+        this.summaryPreview = document.getElementById('summary-preview');
+        this.knowledgePreview = document.getElementById('knowledge-preview');
         this.init();
     }
 
     init() {
+        this.summaryPreview?.addEventListener('toggle', () => this.previewCall('summarize'));
+        this.knowledgePreview?.addEventListener('toggle', () => this.previewCall('save'));
+        this.domain?.addEventListener('change', () => this.closePreview(this.knowledgePreview));
+        this.context?.addEventListener('input', () => this.closePreview(this.knowledgePreview));
+        this.summaryButton?.addEventListener('click', () => this.processCall('summarize'));
+        this.knowledgeButton?.addEventListener('click', () => this.toggleKnowledge());
+        this.callForm?.addEventListener('submit', event => {
+            event.preventDefault();
+            if (this.domain.value) this.processCall('save');
+        });
         if (this.searchBtn) {
             this.searchBtn.addEventListener('click', () => this.search());
         }
@@ -184,7 +206,7 @@ class LibraryController {
             const templates = (result && result.templates) || [];
             if (this.notesTemplateSelect) {
                 this.notesTemplateSelect.innerHTML = templates.map(t =>
-                    `<option value="${t.id}" ${t.isDefault ? 'selected' : ''}>${this.escapeHtml(t.name)}</option>`
+                    `<option value="${this.escapeHtml(t.id)}" ${t.isDefault ? 'selected' : ''}>${this.escapeHtml(t.name)}</option>`
                 ).join('');
             }
         } catch (err) {
@@ -221,17 +243,15 @@ class LibraryController {
 
         try {
             const result = await window.electronAPI.meetingNotes.get(transcriptionId);
+            if (transcriptionId !== this.currentEntryId) return;
             if (result && result.notes) {
                 this.displayMeetingNotes(result.notes);
-                if (this.notesBadge) {
-                    this.notesBadge.classList.remove('hidden');
-                    this.notesBadge.textContent = 'Generated';
-                }
             } else {
                 this.showNotesGeneratePanel();
                 if (this.notesBadge) this.notesBadge.classList.add('hidden');
             }
         } catch (err) {
+            if (transcriptionId !== this.currentEntryId) return;
             console.error('Failed to load meeting notes:', err);
             this.showNotesGeneratePanel();
             if (this.notesBadge) this.notesBadge.classList.add('hidden');
@@ -239,6 +259,10 @@ class LibraryController {
     }
 
     displayMeetingNotes(notesData) {
+        if (this.notesBadge) {
+            this.notesBadge.classList.remove('hidden');
+            this.notesBadge.textContent = 'Generated';
+        }
         if (this.notesGeneratePanel) this.notesGeneratePanel.classList.add('hidden');
         if (this.notesDisplay) this.notesDisplay.classList.remove('hidden');
 
@@ -286,10 +310,10 @@ class LibraryController {
         // Show most recent first, limit to 20
         const recent = otherEntries.slice(0, 20);
         this.notesContextListInner.innerHTML = recent.map(e => {
-            const title = e.title || e.id;
+            const title = this.escapeHtml(e.title || e.id);
             const date = e.date ? new Date(e.date).toLocaleDateString() : '';
             return `<label class="meeting-notes-context-item">
-                <input type="checkbox" value="${e.id}" class="meeting-notes-context-cb">
+                <input type="checkbox" value="${this.escapeHtml(e.id)}" class="meeting-notes-context-cb">
                 <span class="meeting-notes-context-title">${title}</span>
                 <span class="meeting-notes-context-date">${date}</span>
             </label>`;
@@ -304,7 +328,8 @@ class LibraryController {
     }
 
     async generateMeetingNotes() {
-        if (!this.currentEntryId) return;
+        const id = this.currentEntryId;
+        if (!id) return;
         if (!window.electronAPI || !window.electronAPI.meetingNotes) return;
 
         const provider = this.notesProviderSelect ? this.notesProviderSelect.value : 'claude';
@@ -327,17 +352,15 @@ class LibraryController {
             if (contextTranscriptIds.length > 0) options.contextTranscriptIds = contextTranscriptIds;
             if (prePrompt) options.prePrompt = prePrompt;
 
-            const result = await window.electronAPI.meetingNotes.generate(this.currentEntryId, options);
+            const result = await window.electronAPI.meetingNotes.generate(id, options);
+            if (this.currentEntryId !== id) return;
             if (result && result.success && result.notes) {
                 this.displayMeetingNotes(result.notes);
-                if (this.notesBadge) {
-                    this.notesBadge.classList.remove('hidden');
-                    this.notesBadge.textContent = 'Generated';
-                }
             } else {
                 this.showNotesError((result && result.error) || 'Failed to generate meeting notes');
             }
         } catch (err) {
+            if (this.currentEntryId !== id) return;
             console.error('Meeting notes generation failed:', err);
             this.showNotesError(err.message || 'Generation failed');
         } finally {
@@ -583,11 +606,11 @@ class LibraryController {
             const summary = entry.summary ? this.escapeHtml(entry.summary.substring(0, 120)) + (entry.summary.length > 120 ? '…' : '') : '';
             const isActive = this.currentEntryId === entry.id ? ' active' : '';
             return `
-                <div class="library-result-item${isActive}" data-id="${entry.id}">
+                <div class="library-result-item${isActive}" data-id="${this.escapeHtml(entry.id)}">
                     <div class="library-result-title">${title}</div>
                     <div class="library-result-meta">
                         <span class="library-meta-tag">📅 ${date}</span>
-                        ${entry.wordCount ? `<span class="library-meta-tag">📝 ${entry.wordCount} words</span>` : ''}
+                        ${entry.wordCount ? `<span class="library-meta-tag">📝 ${this.escapeHtml(entry.wordCount)} words</span>` : ''}
                     </div>
                     ${labels ? `<div class="library-labels">${labels}</div>` : ''}
                     ${summary ? `<div class="library-result-summary">${summary}</div>` : ''}
@@ -612,15 +635,165 @@ class LibraryController {
         }
     }
 
+    async loadCallModels() {
+        if (this.modelsLoaded || this.loadingModels || !this.summaryModel) return;
+        this.loadingModels = true;
+        const status = document.getElementById('call-model-status');
+        status.textContent = 'Загружаю модели Codex…';
+        try {
+            const { models, configured, warning } = await window.electronAPI.calls.models();
+            for (const selector of [this.summaryModel, this.knowledgeModel]) {
+                const key = 'codex.' + selector.id;
+                const saved = window.localStorage.getItem(key);
+                const selected = saved && (warning || models.includes(saved)) ? saved : configured;
+                const choices = new Set([configured, ...models, selected]);
+                selector.replaceChildren(...Array.from(choices, name => new window.Option(name, name)));
+                selector.value = selected;
+                selector.onchange = () => window.localStorage.setItem(key, selector.value);
+            }
+            status.textContent = warning || '';
+            this.modelsLoaded = !warning;
+        } catch (error) {
+            status.textContent = error.message;
+        } finally {
+            this.loadingModels = false;
+            this.updateCallActions();
+        }
+    }
+
+    closePreview(details) {
+        if (!details) return;
+        details.open = false;
+        details.querySelector('pre').textContent = '';
+    }
+
+    async previewCall(action) {
+        const upload = action === 'save';
+        const details = upload ? this.knowledgePreview : this.summaryPreview;
+        const output = details.querySelector('pre');
+        const id = this.currentEntryId;
+        if (!details.open || !id) {
+            output.textContent = '';
+            return;
+        }
+        if (upload && !this.domain.value) {
+            output.textContent = 'Сначала выберите раздел базы.';
+            return;
+        }
+        output.textContent = 'Подготовка промпта…';
+        const domain = upload ? this.domain.value : undefined;
+        const context = upload ? this.context.value.trim() : undefined;
+        let prompt;
+        try {
+            prompt = await window.electronAPI.calls.preview(id, action, domain, context);
+        } catch (error) {
+            prompt = error.message;
+        }
+        if (details.open && this.currentEntryId === id &&
+            (!upload || (this.domain.value === domain && this.context.value.trim() === context))) {
+            output.textContent = prompt;
+        }
+    }
+
+    updateCallActions() {
+        if (!this.callForm) return;
+        const entry = this.currentEntry;
+        const busy = this.callJobs.get(this.currentEntryId);
+        const partial = entry?.partial || entry?.status === 'partial';
+        const disabled = !!busy || !entry || this.loadingModels || !this.summaryModel.value;
+        this.summaryButton.disabled = disabled;
+        this.summaryModel.disabled = this.knowledgeModel.disabled = disabled;
+        this.knowledgeButton.disabled = disabled || !!entry.knowledge || !!partial;
+        this.knowledgeButton.textContent = entry?.knowledge ? 'В базе ✓' : 'Загрузка в базу';
+        for (const button of [this.deleteBtn, this.resumeBtn, this.regenerateBtn, this.regenerateMetaBtn]) {
+            if (button) button.disabled = !!busy || !entry;
+        }
+        this.callResult.textContent = busy || this.callMessages.get(this.currentEntryId) ||
+            entry?.knowledge?.path || (partial ? 'Для загрузки в базу завершите расшифровку.' : '');
+    }
+
+    setKnowledgeForm(open) {
+        this.callForm.classList.toggle('hidden', !open);
+        this.knowledgeButton.setAttribute('aria-expanded', String(open));
+        if (open) this.domain.focus();
+    }
+
+    async toggleKnowledge() {
+        const id = this.currentEntryId;
+        this.closePreview(this.knowledgePreview);
+        if (!this.callForm.classList.contains('hidden')) {
+            this.setKnowledgeForm(false);
+            return;
+        }
+        try {
+            this.callJobs.set(id, 'Загружаю разделы…');
+            this.updateCallActions();
+            const domains = await window.electronAPI.calls.domains();
+            if (this.currentEntryId !== id) return;
+            if (!domains.length) throw new Error('В базе нет доступных разделов.');
+            this.domain.replaceChildren(new window.Option('Выберите раздел', ''));
+            for (const item of domains) this.domain.add(new window.Option(item.title, item.id));
+            this.callMessages.delete(id);
+            this.setKnowledgeForm(true);
+        } catch (error) {
+            this.callMessages.set(id, error.message);
+        } finally {
+            this.callJobs.delete(id);
+            this.updateCallActions();
+        }
+    }
+
+    async processCall(action) {
+        const id = this.currentEntryId;
+        if (!id || id !== this.currentEntry?.id || this.callJobs.has(id)) return;
+        const upload = action === 'save';
+        this.closePreview(this.summaryPreview);
+        this.closePreview(this.knowledgePreview);
+        this.callJobs.set(id, upload ? 'Codex готовит заметку для базы…' : 'Codex готовит саммари…');
+        this.updateCallActions();
+        this.setKnowledgeForm(false);
+        try {
+            const calls = window.electronAPI.calls;
+            const result = upload ? await calls.save(id, this.domain.value, this.context.value.trim(), this.knowledgeModel.value || undefined) :
+                { entry: await calls.summarize(id, this.summaryModel.value || undefined) };
+            this.callMessages.delete(id);
+            if (result.warning) this.callMessages.set(id, result.entry.knowledge.path + ' · ' + result.warning);
+            if (this.currentEntryId === id) {
+                this.currentEntry = result.entry;
+                if (!upload) {
+                    this.detailSummary.textContent = result.entry.summary;
+                    this.metaErrorEl?.classList.add('hidden');
+                }
+            }
+            await this.search();
+        } catch (error) {
+            this.callMessages.set(id, error.message);
+            if (upload && this.currentEntryId === id && !this.currentEntry?.knowledge) this.setKnowledgeForm(true);
+        } finally {
+            this.callJobs.delete(id);
+            this.updateCallActions();
+        }
+    }
+
     async showDetail(id) {
         if (!window.electronAPI || !window.electronAPI.transcriptions) return;
 
         this.currentEntryId = id;
+        this.currentEntry = null;
+        if (this.callForm) {
+            this.loadCallModels();
+            this.closePreview(this.summaryPreview);
+            this.closePreview(this.knowledgePreview);
+            this.setKnowledgeForm(false);
+            this.context.value = '';
+            this.updateCallActions();
+        }
         this.closeRenameForm();
         this.closeTagsForm();
 
         try {
             const result = await window.electronAPI.transcriptions.get(id);
+            if (id !== this.currentEntryId) return;
             if (!result || !result.entry) {
                 this.clearDetail();
                 return;
@@ -628,6 +801,7 @@ class LibraryController {
 
             const { entry, text } = result;
             this.currentEntry = entry;
+            this.updateCallActions();
             const date = entry.date ? new Date(entry.date).toLocaleString() : '';
 
             if (this.detailTitle) this.detailTitle.textContent = entry.title || entry.sourceFile || entry.id;
@@ -648,15 +822,12 @@ class LibraryController {
 
             if (this.metaErrorEl) {
                 const showBanner = entry.metaStatus === 'failed' ||
-                    entry.metaStatus === 'disabled' ||
                     (!entry.metaStatus && !entry.summary && (!entry.labels || entry.labels.length === 0));
                 if (showBanner) {
                     this.metaErrorEl.classList.remove('hidden');
                     if (this.metaErrorText) {
                         let msg;
-                        if (entry.metaStatus === 'disabled') {
-                            msg = 'AI meta generation is disabled — enable Ollama in settings or click Regenerate';
-                        } else if (entry.metaError) {
+                        if (entry.metaError) {
                             msg = 'AI meta generation failed: ' + entry.metaError;
                         } else {
                             msg = 'AI meta was not generated for this transcription';
@@ -685,7 +856,7 @@ class LibraryController {
 
         } catch (err) {
             console.error('Failed to load transcription detail:', err);
-            this.clearDetail();
+            if (id === this.currentEntryId) this.clearDetail();
         }
     }
 
@@ -704,11 +875,12 @@ class LibraryController {
 
     async resumeCurrentTranscription() {
         const entry = this.currentEntry;
-        if (!entry?.resumeId || !window.electronAPI?.resumeTranscription) return;
+        if (!entry?.resumeId || this.callJobs.has(entry.id) || !window.electronAPI?.resumeTranscription) return;
         const statusController = window.whisperApp?.controllers?.status;
         const operation = statusController?.beginTranscription?.();
         if (statusController && !operation) return;
-        if (this.resumeBtn) this.resumeBtn.disabled = true;
+        this.callJobs.set(entry.id, 'Продолжаю расшифровку…');
+        this.updateCallActions();
 
         try {
             const result = await window.electronAPI.resumeTranscription(entry.id);
@@ -726,7 +898,7 @@ class LibraryController {
                 await fileUpload.handleTranscriptionSuccess(result);
             }
             await this.search();
-            await this.showDetail(result.historyId || entry.id);
+            if (entry === this.currentEntry) await this.showDetail(result.historyId || entry.id);
         } catch (error) {
             const isCurrentOperation = !operation ||
                 (typeof statusController?.isCurrentTranscription !== 'function' ||
@@ -734,7 +906,8 @@ class LibraryController {
             if (isCurrentOperation) statusController?.showError?.(error.message);
         } finally {
             if (operation) statusController?.endTranscription?.(operation);
-            if (this.resumeBtn) this.resumeBtn.disabled = false;
+            this.callJobs.delete(entry.id);
+            this.updateCallActions();
         }
     }
 
@@ -742,11 +915,14 @@ class LibraryController {
         if (!this.currentEntryId) return;
         if (!window.electronAPI || !window.electronAPI.transcriptions) return;
 
-        if (this.regenerateMetaBtn) this.regenerateMetaBtn.disabled = true;
-        if (this.regenerateBtn) this.regenerateBtn.disabled = true;
+        const id = this.currentEntryId;
+        if (this.callJobs.has(id)) return;
+        this.callJobs.set(id, 'Обновляю данные звонка…');
+        this.updateCallActions();
 
         try {
-            const result = await window.electronAPI.transcriptions.regenerateMeta(this.currentEntryId);
+            const result = await window.electronAPI.transcriptions.regenerateMeta(id);
+            if (this.currentEntryId !== id) return;
             if (result && result.success && result.entry) {
                 await this.showDetail(this.currentEntryId);
                 await this.search();
@@ -760,6 +936,7 @@ class LibraryController {
                 }
             }
         } catch (err) {
+            if (this.currentEntryId !== id) return;
             if (this.metaErrorEl) {
                 this.metaErrorEl.classList.remove('hidden');
                 if (this.metaErrorText) {
@@ -767,8 +944,8 @@ class LibraryController {
                 }
             }
         } finally {
-            if (this.regenerateMetaBtn) this.regenerateMetaBtn.disabled = false;
-            if (this.regenerateBtn) this.regenerateBtn.disabled = false;
+            this.callJobs.delete(id);
+            this.updateCallActions();
         }
     }
 
@@ -788,23 +965,28 @@ class LibraryController {
     }
 
     async deleteCurrentEntry() {
-        if (!this.currentEntryId) return;
+        const id = this.currentEntryId;
+        if (!id || this.callJobs.has(id)) return;
         if (!window.electronAPI || !window.electronAPI.transcriptions) return;
 
         const title = this.detailTitle ? this.detailTitle.textContent : this.currentEntryId;
         if (!confirm(`Delete transcription "${title}"? This cannot be undone.`)) return;
 
         try {
-            // Also delete associated meeting notes
+            this.callJobs.set(id, 'Удаляю запись…');
+            this.updateCallActions();
             if (window.electronAPI.meetingNotes) {
-                await window.electronAPI.meetingNotes.delete(this.currentEntryId).catch(() => {});
+                await window.electronAPI.meetingNotes.delete(id);
             }
-            await window.electronAPI.transcriptions.delete(this.currentEntryId);
-            this.clearDetail();
+            await window.electronAPI.transcriptions.delete(id);
+            if (id === this.currentEntryId) this.clearDetail();
             await this.search();
         } catch (err) {
             console.error('Delete failed:', err);
             alert('Failed to delete transcription: ' + err.message);
+        } finally {
+            this.callJobs.delete(id);
+            this.updateCallActions();
         }
     }
 

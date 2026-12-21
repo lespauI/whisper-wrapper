@@ -6,6 +6,8 @@ const isDev = process.env.NODE_ENV === 'production' ? false : (process.env.NODE_
 const IPCHandlers = require('./ipcHandlers');
 const RefinementHandlers = require('./refinementHandlers');
 const config = require('../config');
+const setupCallHandlers = require('./callHandlers');
+const CallLibrary = require('../services/callLibrary');
 
 // Keep a global reference of the window object
 let mainWindow;
@@ -30,7 +32,7 @@ function createWindow() {
     });
 
     // Load the app
-    const startUrl = isDev 
+    const startUrl = isDev
         ? 'http://localhost:3000' 
         : `file://${path.join(__dirname, '../renderer/dist/index.html')}`;
     
@@ -61,6 +63,7 @@ function createWindow() {
             mainWindow.hide();
         }
     });
+    return startUrl;
 }
 
 app.on('before-quit', () => {
@@ -69,10 +72,11 @@ app.on('before-quit', () => {
 
 // This method will be called when Electron has finished initialization
 app.whenReady().then(() => {
-    createWindow();
+    const startUrl = createWindow();
 
     // Initialize IPC handlers
-    new IPCHandlers(mainWindow);
+    const handlers = new IPCHandlers(mainWindow);
+    setupCallHandlers(mainWindow, startUrl, new CallLibrary(handlers.transcriptionStoreService));
     
     // Initialize Refinement handlers
     new RefinementHandlers();

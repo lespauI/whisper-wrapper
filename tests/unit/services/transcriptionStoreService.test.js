@@ -288,6 +288,18 @@ describe('TranscriptionStoreService', () => {
     });
   });
 
+  it('keeps committed vault links in memory on index failure but rolls back unsaved summaries', async () => {
+    const { id } = await service.store('Text');
+    const before = (await service.get(id)).entry.summary;
+    service._saveIndex = jest.fn(() => { throw new Error('Disk full'); });
+    await expect(service.saveCallResult(id, 'Text', { summary: 'New' })).rejects.toThrow('Disk full');
+    expect((await service.get(id)).entry.summary).toBe(before);
+    const knowledge = { path: 'saved.md' };
+    await expect(service.saveCallResult(id, 'Text', { knowledge })).rejects.toThrow('Disk full');
+    expect((await service.get(id)).entry.knowledge).toEqual(knowledge);
+    await expect(service.saveCallResult(id, 'Other', { summary: 'New' })).rejects.toThrow('changed');
+  });
+
   describe('delete()', () => {
     it('removes the txt file and index entry', async () => {
       const entry = await service.store('Delete me', {});

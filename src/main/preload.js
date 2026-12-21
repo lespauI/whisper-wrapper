@@ -7,6 +7,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     selectFile: () => ipcRenderer.invoke('dialog:openFile'),
     saveFile: (content, filename) => ipcRenderer.invoke('dialog:saveFile', content, filename),
   
+    calls: {
+        watch: enabled => ipcRenderer.invoke('calls:watch', enabled),
+        recording: active => ipcRenderer.invoke('calls:recording', active),
+        reminder: reason => ipcRenderer.invoke('calls:reminder', reason),
+        onStatus: callback => {
+            const listener = (_, state) => callback(state);
+            ipcRenderer.on('calls:status', listener);
+            return () => ipcRenderer.removeListener('calls:status', listener);
+        },
+        domains: () => ipcRenderer.invoke('calls:domains'),
+        models: () => ipcRenderer.invoke('calls:models'),
+        preview: (id, action, domain, context) => ipcRenderer.invoke('calls:preview', id, action, domain, context),
+        summarize: (id, model) => ipcRenderer.invoke('calls:summarize', id, model),
+        save: (id, domain, context, model) => ipcRenderer.invoke('calls:save', id, domain, context, model)
+    },
+
     // Audio recording
     startRecording: (options) => ipcRenderer.invoke('recording:start', options),
     stopRecording: (audioData) => ipcRenderer.invoke('recording:stop', audioData),

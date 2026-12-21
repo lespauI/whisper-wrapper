@@ -8,6 +8,7 @@ import { EventHandler } from '../utils/EventHandler.js';
 import { UIHelpers } from '../utils/UIHelpers.js';
 import { calibrate as energyCalibrate, detect as energyDetect } from '../utils/vad/energyVAD.js';
 import { calibrate as webrtcCalibrate, detect as webrtcDetect } from '../utils/vad/webrtcVAD.js';
+import { MeetingSilence } from '../utils/vad/meetingSilence.js';
 import { segment as segmentPCM } from '../utils/vad/segmenter.js';
 import { encodePCM16 } from '../utils/wavEncoder.js';
 import * as VADMetrics from '../utils/metrics.js';
@@ -108,10 +109,128 @@ export class RecordingController {
 
     init() {
         this.setupRecordingControls();
+        this.setupMeetingDetection();
         this.setupRecordingSettings();
         this.initializeVisualization();
         this.setupEventListeners();
         this.initializeOngoingTranscriptionControls();
+    }
+
+    setupMeetingDetection() {
+        const calls = window.electronAPI?.calls;
+        const toggle = UIHelpers.getElementById('call-watch');
+        if (!calls || !toggle) return;
+        const banner = UIHelpers.getElementById('call-banner');
+        const status = UIHelpers.getElementById('call-watch-state');
+        const reportError = error => {
+            status.textContent = error.message;
+        };
+        this.showReminder = reason => calls.reminder(reason).catch(reportError);
+        const dismiss = () => {
+            banner.classList.add('hidden');
+            this.showReminder(false);
+        };
+        this.dismissMeeting = dismiss;
+        this.setMeetingRecording = recording => {
+            if (!recording) {
+                this.stopMeetingMonitor();
+                if (toggle.checked) status.textContent = 'Checking the active tab every 10 seconds';
+            }
+            if (toggle.checked) calls.recording(recording).catch(reportError);
+        };
+        this.unsubscribeCalls = calls.onStatus(({ provider, error, active, notify, monitoring, closed, choice }) => {
+            if (!toggle.checked) return;
+            if (monitoring && this.isRecording) {
+                banner.classList.add('hidden');
+                status.textContent = 'Напомним о записи при закрытии вкладки или после минуты без разговора';
+                try {
+                    this.startMeetingMonitor();
+                } catch (monitorError) {
+                    this.stopMeetingMonitor();
+                    status.textContent = 'Проверка тишины недоступна. ' + monitorError.message;
+                }
+                return;
+            }
+            if (closed && this.isRecording) {
+                this.meetingTabClosed = true;
+                if (!this.isPaused) this.offerStop('closed');
+                return;
+            }
+            if (choice) {
+                if (!this.isRecording || this.isPaused || !this.stopReason) return;
+                this.stopReason = null;
+                this.meetingTabClosed = false;
+                this.meetingSilence?.reset();
+                if (choice === 'stop') this.stopRecording();
+                return;
+            }
+            if (error || active === false) banner.classList.add('hidden');
+            status.textContent = error || 'Checking the active tab every 10 seconds';
+            if (!provider || this.isRecording || this._starting || this._finishingRecording) return;
+            UIHelpers.getElementById('call-provider').textContent = provider + ' in Yab';
+            banner.classList.remove('hidden');
+            if (notify) this.showReminder(true);
+        });
+        const update = async () => {
+            banner.classList.add('hidden');
+            status.textContent = toggle.checked ? 'Checking Yab…' : 'Active Meet, Zoom and Teams tabs';
+            try {
+                if (!toggle.checked) this.stopMeetingMonitor();
+                await calls.watch(toggle.checked);
+                if (toggle.checked && this.isRecording) this.setMeetingRecording(true);
+                localStorage.setItem('watchYab', String(toggle.checked));
+            } catch (error) {
+                toggle.checked = false;
+                status.textContent = error.message;
+            }
+        };
+        toggle.checked = localStorage.getItem('watchYab') === 'true';
+        if (toggle.checked) update();
+        toggle.addEventListener('change', update);
+        EventHandler.addListener('#call-dismiss', 'click', dismiss);
+        EventHandler.addListener('#call-record', 'click', () => {
+            if (this.isRecording || this._starting || this._finishingRecording) return;
+            if (!toggle.checked || banner.classList.contains('hidden')) return;
+            this.tabController.switchTab(TABS.RECORD);
+            const selector = UIHelpers.getElementById('capture-mode-select');
+            selector.value = 'both';
+            selector.dispatchEvent(new Event('change'));
+            this.startRecording();
+        });
+    }
+
+    offerStop(reason) {
+        if (this.stopReason === reason || (this.stopReason === 'closed' && reason === 'quiet')) return;
+        this.stopReason = reason;
+        this.showReminder(reason);
+    }
+
+    startMeetingMonitor() {
+        if (this.meetingProcessor) return;
+        const detector = new MeetingSilence(this.audioContext.sampleRate);
+        this.meetingSilence = detector;
+        const processor = this.audioContext.createScriptProcessor(1024, 1, 1);
+        processor.onaudioprocess = event => {
+            if (!this.isRecording || this.isPaused) return;
+            const state = detector.push(event.inputBuffer.getChannelData(0));
+            if (state === 'quiet') this.offerStop('quiet');
+            if (state === 'speech' && this.stopReason === 'quiet') this.offerStop(false);
+        };
+        processor.connect(this.audioContext.destination);
+        this.microphone.connect(processor);
+        this.meetingProcessor = processor;
+    }
+
+    stopMeetingMonitor() {
+        if (this.meetingProcessor) {
+            this.meetingProcessor.onaudioprocess = null;
+            this.microphone.disconnect(this.meetingProcessor);
+            this.meetingProcessor.disconnect();
+        }
+        this.meetingProcessor = null;
+        this.meetingSilence = null;
+        this.meetingTabClosed = false;
+        this.stopReason = null;
     }
 
     setupEventListeners() {
@@ -234,7 +353,8 @@ export class RecordingController {
             const mode = e.target.value;
             if (mode === 'microphone' || mode === 'system' || mode === 'both') {
                 this.captureMode = mode;
-                try { await window.electronAPI.setConfig({ recording: { captureMode: mode } }); } catch (err) { console.warn('Failed to persist capture mode:', err?.message); }
+                const result = await window.electronAPI.setConfig({ recording: { captureMode: mode } });
+                if (result?.success === false) this.statusController.showWarning(result.error);
                 await this._updateCaptureModeUI(mode);
             }
         }));
@@ -457,6 +577,25 @@ export class RecordingController {
     }
 
     async _getSystemAudioStream() {
+        const stream = navigator.mediaDevices.getDisplayMedia
+            ? await navigator.mediaDevices.getDisplayMedia({
+                video: true, audio: { suppressLocalAudioPlayback: false }, systemAudio: 'include'
+            })
+            : await this._getDesktopStream();
+        for (const track of stream.getVideoTracks()) {
+            track.stop();
+            stream.removeTrack(track);
+        }
+        const audio = stream.getAudioTracks();
+        if (!audio.some(track => track.readyState === 'live')) {
+            stream.getTracks().forEach(track => track.stop());
+            throw new Error(audio.length ? 'No live system audio. Check screen and system audio permissions, then restart the app.'
+                : 'System audio capture returned no audio tracks. Check system audio permissions and output device.');
+        }
+        return stream;
+    }
+
+    async _getDesktopStream() {
         const result = await window.electronAPI.getAudioSources();
 
         if (!result.success || !result.systemAudioSupported) {
@@ -468,38 +607,33 @@ export class RecordingController {
             throw new Error('No screen source found for system audio capture. On macOS, a virtual audio driver such as BlackHole may be required.');
         }
 
-        const constraints = {
-            audio: {
-                mandatory: {
-                    chromeMediaSource: 'desktop',
-                    chromeMediaSourceId: screenSource.id
-                }
-            },
-            video: {
-                mandatory: {
-                    chromeMediaSource: 'desktop',
-                    chromeMediaSourceId: screenSource.id
-                }
-            }
-        };
+        const mandatory = { chromeMediaSource: 'desktop', chromeMediaSourceId: screenSource.id };
+        return navigator.mediaDevices.getUserMedia({ audio: { mandatory }, video: { mandatory } });
+    }
 
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
-        stream.getVideoTracks().forEach((t) => t.stop());
-
-        if (stream.getAudioTracks().length === 0) {
-            stream.getTracks().forEach((t) => t.stop());
-            throw new Error('System audio capture returned no audio tracks. On macOS, install a virtual audio driver such as BlackHole and set it as your output device.');
+    _watchInput(stream, name) {
+        for (const track of stream?.getAudioTracks() || []) {
+            if (track.readyState === 'ended') throw new Error(name + ' disconnected.');
+            track.onended = () => {
+                if (!this.isRecording) return;
+                this.stopRecording();
+                this.statusController.showError(name + ' disconnected. Recording stopped.');
+            };
         }
-
-        return stream;
     }
 
     async _getMixedStream(micStream, systemStream) {
         const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        this._mixAudioContext = ctx;
+        if (ctx.state === 'suspended') await ctx.resume();
         const destination = ctx.createMediaStreamDestination();
 
         const micSource = ctx.createMediaStreamSource(micStream);
         const sysSource = ctx.createMediaStreamSource(systemStream);
+        this.systemAnalyser = ctx.createAnalyser();
+        this.systemAnalyser.fftSize = 256;
+        this.systemSamples = new Uint8Array(this.systemAnalyser.frequencyBinCount);
+        sysSource.connect(this.systemAnalyser);
 
         const micGain = ctx.createGain();
         const sysGain = ctx.createGain();
@@ -519,7 +653,6 @@ export class RecordingController {
         sysGain.connect(compressor);
         compressor.connect(destination);
 
-        this._mixAudioContext = ctx;
         return destination.stream;
     }
 
@@ -530,6 +663,12 @@ export class RecordingController {
 
         if (mode === 'microphone') {
             UIHelpers.addClass('#system-audio-warning', 'hidden');
+            return;
+        }
+
+        if (navigator.mediaDevices.getDisplayMedia) {
+            warningTextEl.textContent = 'Includes all system sounds, even in headphones. Allow screen and system audio access when prompted. Video is discarded.';
+            UIHelpers.removeClass('#system-audio-warning', 'hidden');
             return;
         }
 
@@ -557,8 +696,10 @@ export class RecordingController {
      * Start audio recording
      */
     async startRecording() {
-        if (this._finishingRecording) return;
+        if (this.isRecording || this._starting || this._finishingRecording) return;
+        this._starting = true;
         try {
+            this.dismissMeeting?.();
             const captureMode = this.captureMode || 'microphone';
 
             let stream;
@@ -573,20 +714,19 @@ export class RecordingController {
                 this._micStream = null;
             } else {
                 const micConstraints = this.getRecordingConstraints();
-                let micStream;
-                let systemStream;
-                try {
-                    micStream = await navigator.mediaDevices.getUserMedia(micConstraints);
-                    systemStream = await this._getSystemAudioStream();
-                } catch (err) {
-                    if (micStream) micStream.getTracks().forEach((t) => t.stop());
-                    if (systemStream) systemStream.getTracks().forEach((t) => t.stop());
-                    throw err;
-                }
-                this._micStream = micStream;
-                this._systemAudioStream = systemStream;
-                stream = await this._getMixedStream(micStream, systemStream);
+                const [system, mic] = await Promise.allSettled([
+                    this._getSystemAudioStream(),
+                    navigator.mediaDevices.getUserMedia(micConstraints)
+                ]);
+                this._systemAudioStream = system.value;
+                this._micStream = mic.value;
+                if (system.status === 'rejected') throw system.reason;
+                if (mic.status === 'rejected') throw mic.reason;
+                stream = await this._getMixedStream(mic.value, system.value);
             }
+
+            this._watchInput(this._micStream, 'Microphone');
+            this._watchInput(this._systemAudioStream, 'System audio');
 
             // Set up audio context for visualization and level monitoring
             this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
@@ -618,9 +758,11 @@ export class RecordingController {
             this.isRecording = true;
             this.isPaused = false;
             this.recordingStartTime = Date.now();
+            this.setMeetingRecording?.(true);
             
             // Initialize auto-save session
             await this.initializeAutoSaveSession();
+            if (!this.isRecording) return;
             
             // Update state and UI
             this.appState.setRecordingState({
@@ -637,16 +779,40 @@ export class RecordingController {
             
             // Initialize ongoing transcription if enabled
             await this.initializeOngoingTranscription();
+            if (!this.isRecording) return;
             
             this.statusController.updateStatus('Recording... (Auto-save enabled)');
             
         } catch (error) {
+            if (this.isRecording) await this.stopRecording();
+            else {
+                this._releaseCapture();
+                if (this.audioContext) this.audioContext.close();
+                this.audioContext = null;
+            }
             console.error('Error starting recording:', error);
             const msg = (this.captureMode !== 'microphone')
                 ? `Failed to start recording: ${error.message}`
                 : 'Failed to start recording. Please check microphone permissions.';
             this.statusController.showError(msg);
+        } finally {
+            this._starting = false;
         }
+    }
+
+    _releaseCapture(recorderStream) {
+        for (const stream of new Set([recorderStream, this._micStream, this._systemAudioStream])) {
+            for (const track of stream?.getTracks() || []) {
+                track.onended = null;
+                track.stop();
+            }
+        }
+        this._micStream = null;
+        this._systemAudioStream = null;
+        if (this._mixAudioContext) this._mixAudioContext.close();
+        this._mixAudioContext = null;
+        this.systemAnalyser = null;
+        UIHelpers.setText('#system-level', '');
     }
 
     /**
@@ -656,6 +822,8 @@ export class RecordingController {
         if (this.mediaRecorder && this.isRecording && !this.isPaused) {
             this.mediaRecorder.pause();
             this.isPaused = true;
+            this.meetingSilence?.reset();
+            if (this.stopReason) this.offerStop(false);
             
             // Update state
             this.appState.setRecordingState({ isPaused: true });
@@ -678,6 +846,7 @@ export class RecordingController {
         if (this.mediaRecorder && this.isPaused) {
             this.mediaRecorder.resume();
             this.isPaused = false;
+            if (this.meetingTabClosed) this.offerStop('closed');
             
             // Update state
             this.appState.setRecordingState({ isPaused: false });
@@ -697,31 +866,17 @@ export class RecordingController {
      * Stop recording
      */
     async stopRecording() {
-        if (this.mediaRecorder && !this._finishingRecording) {
+        if (this.isRecording && this.mediaRecorder && !this._finishingRecording) {
             this._finishingRecording = true;
+            this.setMeetingRecording?.(false);
             this.recordingBlob = null;
             this.appState.setRecordingState({ blob: null });
             this.stopAutoSaveTimer();
             
             const recorderStream = this.mediaRecorder.stream;
-            this.mediaRecorder.stop();
-            recorderStream.getTracks().forEach(track => track.stop());
+            if (this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
+            this._releaseCapture(recorderStream);
 
-            // Clean up extra streams for system/mixed capture modes
-            // Only stop if they are distinct from the recorder stream (mixed mode)
-            if (this._micStream && this._micStream !== recorderStream) {
-                this._micStream.getTracks().forEach(track => track.stop());
-            }
-            this._micStream = null;
-            if (this._systemAudioStream && this._systemAudioStream !== recorderStream) {
-                this._systemAudioStream.getTracks().forEach(track => track.stop());
-            }
-            this._systemAudioStream = null;
-            if (this._mixAudioContext) {
-                this._mixAudioContext.close();
-                this._mixAudioContext = null;
-            }
-            
             // Clean up audio context
             if (this.audioContext) {
                 this.audioContext.close();
@@ -730,7 +885,6 @@ export class RecordingController {
             
             this.isRecording = false;
             this.isPaused = false;
-            this.stopAutoSaveTimer();
             this.updateRecordingUI();
             this.stopRecordingTimer();
             this.stopVisualization();
@@ -1044,6 +1198,7 @@ export class RecordingController {
         } catch (e) {
             console.warn('Could not load config for VAD; using defaults', e);
         }
+        if (!this.isRecording) return;
         const vadCfg = appConfig?.vad || {};
         const silenceIndicator = appConfig?.recording?.silenceIndicator !== false; // default true
 
@@ -1761,6 +1916,8 @@ export class RecordingController {
      * Update recording UI based on current state
      */
     updateRecordingUI() {
+        const modeSelector = UIHelpers.getElementById('capture-mode-select');
+        if (modeSelector) modeSelector.disabled = this.isRecording;
         const indicator = UIHelpers.getElementById('record-indicator');
         const statusText = UIHelpers.getElementById('record-status-text');
         const startBtn = UIHelpers.getElementById('start-record-btn');
@@ -2099,7 +2256,12 @@ export class RecordingController {
         if (!this.analyser) return;
         
         this.analyser.getByteFrequencyData(this.dataArray);
-        
+        if (this.systemAnalyser) {
+            this.systemAnalyser.getByteFrequencyData(this.systemSamples);
+            const level = Math.round(Math.max(...this.systemSamples) * 100 / 255);
+            UIHelpers.setText('#system-level', 'System ' + level + '%');
+        }
+
         // Calculate average volume
         let sum = 0;
         for (let i = 0; i < this.dataArray.length; i++) {
@@ -2411,6 +2573,7 @@ export class RecordingController {
      * Destroy the controller and clean up resources
      */
     destroy() {
+        this.unsubscribeCalls?.();
         // Stop recording if active
         this.reset();
 

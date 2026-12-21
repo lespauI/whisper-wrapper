@@ -300,8 +300,10 @@ describe('MeetingNotesService', () => {
     });
 
     it('generates notes with Codex CLI', async () => {
+      const end = jest.fn();
       execFile.mockImplementation((cmd, args, opts, callback) => {
         callback(null, 'Codex meeting notes output', '');
+        return { stdin: { end, on: jest.fn() } };
       });
 
       const result = await service.generate('Test transcript', 'tx-003', {
@@ -309,10 +311,13 @@ describe('MeetingNotesService', () => {
       });
 
       expect(result.provider).toBe('codex');
+      expect(result.model).toBe('gpt-6.2-sol');
       expect(result.notes).toBe('Codex meeting notes output');
+      expect(end).toHaveBeenCalledWith(expect.stringContaining('Test transcript'));
+      expect(execFile.mock.calls[0][1].join(' ')).not.toContain('Test transcript');
       expect(execFile).toHaveBeenCalledWith(
         'codex',
-        expect.arrayContaining(['-q']),
+        expect.arrayContaining(['exec', '--sandbox', 'read-only', '--model', 'gpt-6.2-sol', '-']),
         expect.any(Object),
         expect.any(Function)
       );

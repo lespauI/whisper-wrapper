@@ -9,7 +9,7 @@ A Node.js desktop application that provides a user-friendly interface for OpenAI
 - **Audio Recording**: Record audio directly within the application
 - **Markdown Formatting**: View and edit transcriptions with Markdown formatting
 - **Export Options**: Download transcriptions in various formats
-- **Local Processing**: Runs entirely on your local machine
+- **Local Processing**: Whisper transcribes on your machine. Optional Codex and Claude actions send text to the selected provider.
 - **Initial Prompt**: Provide custom vocabulary or context to improve transcription accuracy
 - **Silence/Noise Detection (VAD)**: Real‑time gating and offline segmentation to skip silence/noise and reduce hallucinations (configurable engine and modes)
 - **System Audio Capture (Loopback)**: Capture audio playing through your speakers — record meetings, video calls, or any system audio — in addition to or instead of microphone input
@@ -70,30 +70,36 @@ A Node.js desktop application that provides a user-friendly interface for OpenAI
 - Review any flagged audio intervals before using the transcript. TXT, Markdown, and JSON exports preserve the partial status and the list of affected intervals.
 - Use **Save Recording** to keep the original audio separately. Recovery of orphaned recording fragments after an unexpected exit is currently limited to diagnostics.
 
-### System Audio Capture (Loopback)
+### Recording calls with headphones
 
-Capture audio playing through your speakers in addition to, or instead of, microphone input — useful for transcribing meetings, video calls, and any audio playing on your computer.
+In **Record Audio**, select **Microphone + System audio**. The app remembers your choice. When someone else speaks, check the **System** percentage. It measures the computer output separately from the mixed recording. The recording includes other apps and notification sounds too.
 
-1. In the Recording tab, open the **Audio Source** dropdown
-2. Choose a capture mode:
-   - **Microphone only** (default) — standard mic recording
-   - **System audio only** — captures speaker/loopback output
-   - **Both (mic + system)** — mixes microphone and system audio using the Web Audio API
-3. Start recording as normal; the selected mode is shown in the status bar
-4. Your preference is saved and restored across sessions
+On macOS, allow microphone and screen/system audio recording when prompted. Restart the app after changing permissions. See [system audio capture](docs/features/system-audio-capture.md) for troubleshooting.
 
-#### Platform support
+### Yab meeting detection
 
-| Platform | System Audio | Notes |
-|---|---|---|
-| Windows | Native (WASAPI loopback) | Works out of the box |
-| macOS 14.2+ | Native (ScreenCaptureKit) | Requires Electron 28+ |
-| macOS < 14.2 | Requires virtual driver | Install [BlackHole](https://github.com/ExistingMatt/BlackHole) (free) |
-| Linux | PulseAudio/PipeWire monitor | Select the loopback monitor device |
+Enable **Detect meetings in Yab** under **Record Audio**. Install the `yab` command from Yab Settings → Developers and enable agent access. No extension is needed. While Whisper Wrapper is open, it checks the active tab every ten seconds. A Google Meet, Zoom or Teams meeting URL can trigger the prompt even in the lobby. Background tabs and desktop meeting clients do not trigger it.
 
-On macOS, when **System audio** or **Both** mode is selected, the app shows an informational message explaining driver requirements and links to BlackHole if needed.
+When a new meeting is detected, a small reminder appears above other windows on the display with your pointer. It leaves keyboard focus in your current app. Choose **Записать** to open Whisper Wrapper and record your microphone and all system audio, or **Пропустить** to dismiss it. The reminder closes when you start recording manually, leave the meeting tab or turn detection off. If the popup fails to load, the app tries a desktop notification.
 
-More details: `docs/features/system-audio-capture.md`
+Returning to the same meeting restores the in-app banner without repeating the popup within 30 minutes. You can also click **Record mic + system audio** in that banner.
+
+While recording a detected meeting, Whisper Wrapper tracks its original Yab tab even when you switch tabs. Closing it prompts you at the next check. If the tab stays open, another local check prompts after 60 seconds without sustained speech in the recorded audio. Brief sounds such as a cough usually do not restart the timer. The detector looks for at least 1.25 seconds of voice activity with gaps under half a second. Music or sustained noise can affect it. Pausing resets the timer.
+
+Choose **Остановить** to finish the recording or **Продолжить** to start a fresh minute. Recording continues while the prompt is open. If conversation resumes, the silence prompt disappears. This works independently of ongoing transcription.
+
+### Codex in the Library
+
+Sign in with `codex login` and check `codex login status`. Choose a call in **Library**. Both actions send the stored transcript to Codex on demand.
+
+The Library remembers the summary model and knowledge model separately on this device. It lists models from `codex debug models`. The default is `gpt-6.2-sol`. A saved selection takes priority over `meetingNotes.codexModel` and the default. If the catalog is unavailable, the app keeps your selection and shows a warning.
+
+Expand **Промпт для саммари** or **Промпт для базы** to see the application prompt including the transcript before sending. Select a domain first for the knowledge preview. Previewing reads local data and does not submit a model request. The prompt templates live in [callLibrary.js](src/services/callLibrary.js).
+
+- **Саммари · Codex** replaces the saved summary while keeping the title and tags. Quick summaries use the transcript language.
+- **Загрузка в базу** lists active domains in `~/workspace/knowledge`. Choose one, optionally give a meeting date, participants and series, then click **Сохранить через Codex**. Resume incomplete calls first.
+
+The upload uses your local `knowledge-call` skill and `bin/kb` CLI. Codex reads relevant domain context and drafts an English meeting entry. The app verifies selected quotations against the transcript, adds them as a source, and creates a reference or adds to an existing meeting series. The app uses `kb plan` and `kb apply` for the write, then runs indexing and lint. If indexing fails after the save, the Library shows a warning and the saved path. Run `bin/kb index --embed` from the vault to retry indexing.
 
 ### Ongoing Transcription with Silence/Noise Detection
 

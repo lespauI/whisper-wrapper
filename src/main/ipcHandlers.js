@@ -836,6 +836,7 @@ class IPCHandlers {
                 ...base,
                 vad,
                 recording: {
+                    captureMode: config.get?.('recording.captureMode', 'microphone'),
                     silenceIndicator: silenceIndicator !== false
                 }
             };
@@ -894,6 +895,11 @@ class IPCHandlers {
 
             // Optionally allow updating recording-level flags (e.g., silenceIndicator)
             if (newConfig.recording && typeof newConfig.recording === 'object') {
+                if (newConfig.recording.captureMode !== undefined) {
+                    const mode = newConfig.recording.captureMode;
+                    if (!['microphone', 'system', 'both'].includes(mode)) throw new Error('Invalid capture mode');
+                    config.set('recording.captureMode', mode);
+                }
                 try {
                     if (Object.prototype.hasOwnProperty.call(newConfig.recording, 'silenceIndicator')) {
                         config.set('recording.silenceIndicator', !!newConfig.recording.silenceIndicator);

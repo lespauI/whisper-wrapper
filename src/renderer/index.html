@@ -9,6 +9,11 @@
 </head>
 <body>
     <div id="app">
+        <div id="call-banner" class="call-banner hidden" role="status">
+            <strong id="call-provider"></strong>
+            <button id="call-record" class="btn btn-primary btn-small">Record mic + system audio</button>
+            <button id="call-dismiss" class="btn btn-secondary btn-small">Dismiss</button>
+        </div>
         <header class="app-header">
             <div class="header-content">
                 <h1 class="app-title">
@@ -334,6 +339,11 @@
                                             <option value="both">Microphone + System audio</option>
                                         </select>
                                     </div>
+                                </div>
+                                <div class="call-detection">
+                                    <label><input id="call-watch" type="checkbox"> Detect meetings in Yab</label>
+                                    <strong id="system-level"></strong>
+                                    <small id="call-watch-state" role="status">Active Meet, Zoom and Teams tabs</small>
                                 </div>
                                 <div id="system-audio-warning" class="system-audio-warning hidden">
                                     <span id="system-audio-warning-text"></span>
@@ -684,6 +694,29 @@
                                                 <button id="library-regenerate-btn" class="btn-icon" title="Regenerate AI meta (title, summary, labels)">🔄</button>
                                             </div>
                                             <p id="library-detail-summary-text"></p>
+                                            <div class="call-actions">
+                                                <label for="summary-model">Модель саммари</label>
+                                                <select id="summary-model" class="form-control" disabled><option value="">Codex CLI</option></select>
+                                                <button id="call-summary" class="btn btn-primary btn-small">Саммари · Codex</button>
+                                                <button id="call-knowledge" class="btn btn-secondary btn-small" aria-expanded="false" aria-controls="call-form">Загрузка в базу</button>
+                                            </div>
+                                            <details id="summary-preview" class="call-preview">
+                                                <summary>Промпт для саммари</summary>
+                                                <pre></pre>
+                                            </details>
+                                            <small id="call-model-status" role="status"></small>
+                                            <form id="call-form" class="hidden">
+                                                <label>Модель для базы<select id="knowledge-model" class="form-control" disabled><option value="">Codex CLI</option></select></label>
+                                                <label>Раздел базы<select id="call-domain" class="form-control" required></select></label>
+                                                <label>Контекст встречи<input id="call-context" class="form-control" maxlength="1000" placeholder="Дата, участники, серия встреч (необязательно)"></label>
+                                                <details id="knowledge-preview" class="call-preview">
+                                                    <summary>Промпт для базы</summary>
+                                                    <pre></pre>
+                                                </details>
+                                                <button id="call-save" class="btn btn-primary btn-small" type="submit">Сохранить через Codex</button>
+                                            </form>
+                                            <small class="call-privacy">Codex получит текст звонка. При загрузке он также прочитает контекст раздела. В базе сохранятся заметка и выдержки.</small>
+                                            <div id="call-result" role="status"></div>
                                         </div>
                                         <!-- Meeting Notes Section -->
                                         <div class="library-meeting-notes-section">

@@ -1,3 +1,4 @@
+const { readWhisperProgress } = require('./whisper-progress');
 const { spawn } = require('child_process');
 const http = require('http');
 const net = require('net');
@@ -32,7 +33,7 @@ class WhisperServerWorker {
         });
         if (this.closed) throw new Error('Whisper worker has been closed');
         const args = ['-m', this.model, '-t', String(this.options.threads || 4),
-            '--host', '127.0.0.1', '--port', String(this.port), '--request-path', this.prefix];
+            '--host', '127.0.0.1', '--port', String(this.port), '--request-path', this.prefix, '--print-progress'];
         if (this.options.useGpu === false) args.push('--no-gpu');
         else args.push('--device', String(this.options.gpuDevice || 0));
         args.push(this.options.flashAttn === false ? '--no-flash-attn' : '--flash-attn');
@@ -43,6 +44,7 @@ class WhisperServerWorker {
         const capture = data => { this.diagnostics = (this.diagnostics + data.toString()).slice(-8192); };
         this.process.stdout.on('data', capture);
         this.process.stderr.on('data', capture);
+        this.process.stderr.on('data', data => this.progressReader?.(data));
         const fail = message => {
             this.failure = new Error(`${message}: ${this.diagnostics.trim()}`);
             for (const request of this.requests) request.destroy(this.failure);
@@ -110,15 +112,20 @@ class WhisperServerWorker {
         });
     }
 
-    async infer(audioParts, fields) {
+    async infer(audioParts, fields, onProgress) {
         await this.start();
         const boundary = `whisper-${randomBytes(16).toString('hex')}`;
         const parts = Object.entries(fields).map(([name, value]) => Buffer.from(
             `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`));
         parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\nContent-Type: audio/wav\r\n\r\n`),
             ...audioParts, Buffer.from(`\r\n--${boundary}--\r\n`));
-        return this.request('POST', '/inference', parts, `multipart/form-data; boundary=${boundary}`,
-            this.options.requestTimeout || 30 * 60 * 1000);
+        this.progressReader = onProgress && readWhisperProgress(onProgress);
+        try {
+            return await this.request('POST', '/inference', parts, `multipart/form-data; boundary=${boundary}`,
+                this.options.requestTimeout || 30 * 60 * 1000);
+        } finally {
+            this.progressReader = null;
+        }
     }
 
     close() {

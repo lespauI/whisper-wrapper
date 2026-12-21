@@ -123,6 +123,10 @@ function setupCallHandlers(window, startUrl, library) {
     contents.once('destroyed', stop);
     handle('calls:domains', () => library.domains());
     handle('calls:models', () => library.models());
+    handle('calls:studio-settings', id => library.studioSettings(id));
+    handle('calls:proofread', (id, options) => library.proofread(id, options));
+    handle('calls:studio-run', (id, options) => library.studioRun(id, options));
+    handle('calls:ask', options => library.ask(options));
     handle('calls:preview', (id, action, domain, context) => library.preview(id, action, domain, context));
     handle('calls:summarize', (id, model) => library.summarize(id, model));
     handle('calls:save', (id, domain, context, model) => library.save(id, domain, context, model));

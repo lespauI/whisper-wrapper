@@ -2,8 +2,7 @@
  * Recording Integration Tests
  */
 
-const { app, BrowserWindow, ipcMain } = require('electron');
-const path = require('path');
+const { ipcMain } = require('electron');
 const IPCHandlers = require('../../src/main/ipcHandlers');
 
 // Mock Electron modules
@@ -48,9 +47,15 @@ jest.mock('electron-store', () => {
     }));
 });
 
-// Mock file system
-jest.mock('fs');
-jest.mock('path');
+jest.mock('../../src/config', () => {
+    const fs = require('fs');
+    const data = fs.mkdtempSync(require('path').join(require('os').tmpdir(), 'recording-integration-'));
+    return { getAIRefinementSettings: () => ({ enabled: false }), get: key => key === 'app.dataDirectory' ? data : undefined };
+});
+
+afterAll(() => {
+    require('fs').rmSync(require('../../src/config').get('app.dataDirectory'), { recursive: true, force: true });
+});
 
 describe('Recording Integration Tests', () => {
     let ipcHandlers;

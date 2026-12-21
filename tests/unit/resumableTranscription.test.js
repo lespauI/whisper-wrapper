@@ -286,3 +286,20 @@ it('returns a partial result on cancellation during recovery and resumes from sa
     expect(retry).toHaveBeenCalledTimes(2);
     expect(result.text).toBe('saved resumed resumed');
 });
+
+it('reports whole-file progress across chunks and reuses checkpoints with a new listener', async () => {
+    const progress = [];
+    const transcribe = jestApi.fn(async (_file, { onProgress }) => {
+        onProgress(50);
+        return chunk('text');
+    });
+    const first = await transcribeResumableFile(source, { ...options, onProgress: value => progress.push(Math.round(value)) }, transcribe, checkpoints);
+    expect(progress).toEqual([17, 33, 50, 67, 83, 100]);
+    const cached = [];
+    const second = await transcribeResumableFile(source, {
+        ...options, onProgress: (value, stage) => cached.push([Math.round(value), stage])
+    }, transcribe, checkpoints);
+    expect(second.resumeId).toBe(first.resumeId);
+    expect(transcribe).toHaveBeenCalledTimes(3);
+    expect(cached).toEqual([[33, 'cached'], [67, 'cached'], [100, 'cached']]);
+});

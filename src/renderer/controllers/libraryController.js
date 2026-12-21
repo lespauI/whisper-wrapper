@@ -465,18 +465,24 @@ class LibraryController {
     }
 
     async saveRename() {
-        if (!this.currentEntryId || !this.renameInput) return;
+        const id = this.currentEntryId;
+        if (!id || !this.renameInput) return;
         const newTitle = this.renameInput.value.trim();
         if (!newTitle) return;
         try {
-            const result = await window.electronAPI.transcriptions.update(this.currentEntryId, { title: newTitle });
-            if (result && result.success) {
-                if (this.detailTitle) this.detailTitle.textContent = newTitle;
+            const result = await window.electronAPI.transcriptions.update(id, { title: newTitle });
+            if (!result?.success) throw new Error(result?.error || 'Не удалось сохранить название');
+            if (this.currentEntryId === id) {
+                this.currentEntry = result.entry;
+                if (this.detailTitle) this.detailTitle.textContent = result.entry.title;
                 this.closeRenameForm();
-                await this.search();
+                this.closePreview(this.summaryPreview);
+                this.updateCallActions();
             }
+            await this.search();
         } catch (err) {
-            this.closeRenameForm();
+            this.callMessages.set(id, err.message);
+            this.updateCallActions();
         }
     }
 
@@ -561,7 +567,10 @@ class LibraryController {
         }
 
         try {
+            const request = this.searchRequest = {};
             const result = await window.electronAPI.transcriptions.list(filters);
+            if (request !== this.searchRequest) return;
+            if (result.error) throw new Error(result.error);
             this.entries = result.entries || [];
             this.renderResults(this.entries);
         } catch (err) {
@@ -571,6 +580,7 @@ class LibraryController {
     }
 
     clearSearch() {
+        window.studio?.clearFilters();
         if (this.searchInput) this.searchInput.value = '';
         if (this.dateFrom) this.dateFrom.value = '';
         if (this.dateTo) this.dateTo.value = '';
@@ -593,6 +603,7 @@ class LibraryController {
 
     renderResults(entries) {
         if (!this.resultsEl) return;
+        if (window.studio) return window.studio.results(entries);
 
         if (!entries || entries.length === 0) {
             this.resultsEl.innerHTML = '<div class="library-empty">No transcriptions found. Transcribe a file or recording to get started.</div>';
@@ -699,9 +710,14 @@ class LibraryController {
         if (!this.callForm) return;
         const entry = this.currentEntry;
         const busy = this.callJobs.get(this.currentEntryId);
+        if (window.studio) {
+            window.studio.results(this.entries);
+            window.studio.proofreading?.showStatus(this.currentEntryId);
+        }
         const partial = entry?.partial || entry?.status === 'partial';
-        const disabled = !!busy || !entry || this.loadingModels || !this.summaryModel.value;
+        const disabled = !!busy || !entry || entry.wordCount === 0 || this.loadingModels || !this.summaryModel.value;
         this.summaryButton.disabled = disabled;
+        this.summaryButton.textContent = entry?.titleEdited ? 'Саммари · Codex' : 'Название и саммари · Codex';
         this.summaryModel.disabled = this.knowledgeModel.disabled = disabled;
         this.knowledgeButton.disabled = disabled || !!entry.knowledge || !!partial;
         this.knowledgeButton.textContent = entry?.knowledge ? 'В базе ✓' : 'Загрузка в базу';
@@ -761,7 +777,9 @@ class LibraryController {
             if (this.currentEntryId === id) {
                 this.currentEntry = result.entry;
                 if (!upload) {
+                    if (result.entry.title && this.detailTitle) this.detailTitle.textContent = result.entry.title;
                     this.detailSummary.textContent = result.entry.summary;
+                    window.studio?.summary(result.entry);
                     this.metaErrorEl?.classList.add('hidden');
                 }
             }
@@ -802,19 +820,19 @@ class LibraryController {
             const { entry, text } = result;
             this.currentEntry = entry;
             this.updateCallActions();
-            const date = entry.date ? new Date(entry.date).toLocaleString() : '';
+            const date = entry.date ? new Date(entry.date).toLocaleString('ru', { dateStyle: 'medium', timeStyle: 'short' }) : '';
 
             if (this.detailTitle) this.detailTitle.textContent = entry.title || entry.sourceFile || entry.id;
-            if (this.detailDate) this.detailDate.textContent = date ? '📅 ' + date : '';
-            if (this.detailSource) this.detailSource.textContent = entry.sourceFile ? '🗂️ ' + entry.sourceFile : '';
-            if (this.detailWords) this.detailWords.textContent = entry.wordCount ? '📝 ' + entry.wordCount + ' words' : '';
+            if (this.detailDate) this.detailDate.textContent = date;
+            if (this.detailSource) this.detailSource.textContent = entry.sourceFile || '';
+            if (this.detailWords) this.detailWords.textContent = entry.wordCount ? entry.wordCount + ' слов' : '';
 
             if (this.detailLabels) {
                 const labels = (entry.labels || []).map(l => `<span class="library-label">${this.escapeHtml(l)}</span>`).join('');
                 this.detailLabels.innerHTML = labels;
             }
 
-            if (this.detailSummary) this.detailSummary.textContent = entry.summary || '(no summary)';
+            if (this.detailSummary) this.detailSummary.textContent = entry.summary || 'Саммари ещё нет.';
             if (this.detailText) this.detailText.textContent = text || '';
             if (this.resumeBtn) {
                 this.resumeBtn.classList.toggle('hidden', !(entry.partial === true && entry.resumeId));
@@ -844,6 +862,7 @@ class LibraryController {
 
             // Load meeting notes for this transcription
             this.loadMeetingNotes(id);
+            if (window.studio) return window.studio.detail(result);
 
             const transcriptionController = window.whisperApp && window.whisperApp.controllers && window.whisperApp.controllers.transcription;
             if (transcriptionController) {
@@ -863,6 +882,7 @@ class LibraryController {
     clearDetail() {
         this.currentEntryId = null;
         this.currentEntry = null;
+        window.studio?.clear();
         if (this.resumeBtn) this.resumeBtn.classList.add('hidden');
         if (this.detailEmpty) this.detailEmpty.classList.remove('hidden');
         if (this.detailContent) this.detailContent.classList.add('hidden');
@@ -970,7 +990,8 @@ class LibraryController {
         if (!window.electronAPI || !window.electronAPI.transcriptions) return;
 
         const title = this.detailTitle ? this.detailTitle.textContent : this.currentEntryId;
-        if (!confirm(`Delete transcription "${title}"? This cannot be undone.`)) return;
+        const audio = this.currentEntry?.recordingExtension ? ' Аудиозапись тоже удалится.' : '';
+        if (!confirm(`Удалить «${title}» вместе с версиями, черновиком и заметками?${audio} Это действие необратимо.`)) return;
 
         try {
             this.callJobs.set(id, 'Удаляю запись…');
@@ -978,7 +999,9 @@ class LibraryController {
             if (window.electronAPI.meetingNotes) {
                 await window.electronAPI.meetingNotes.delete(id);
             }
-            await window.electronAPI.transcriptions.delete(id);
+            const removed = await window.electronAPI.transcriptions.delete(id);
+            if (removed?.success === false) throw new Error(removed.error);
+            window.studio?.forget(id);
             if (id === this.currentEntryId) this.clearDetail();
             await this.search();
         } catch (err) {
@@ -1003,23 +1026,5 @@ class LibraryController {
 window.LibraryController = LibraryController;
 
 document.addEventListener('DOMContentLoaded', () => {
-    const tabBtns = document.querySelectorAll('.tab-btn');
-    const tabPanes = document.querySelectorAll('.tab-pane');
-
-    function switchTab(tabName) {
-        tabBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.tab === tabName));
-        tabPanes.forEach(pane => pane.classList.toggle('active', pane.id === tabName + '-tab'));
-
-        if (tabName === 'library' && window._libraryController) {
-            window._libraryController.load();
-        }
-    }
-
-    tabBtns.forEach(btn => {
-        btn.addEventListener('click', () => {
-            if (btn.dataset.tab) switchTab(btn.dataset.tab);
-        });
-    });
-
     window._libraryController = new LibraryController();
 });

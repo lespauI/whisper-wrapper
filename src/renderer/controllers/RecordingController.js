@@ -38,6 +38,8 @@ export class RecordingController {
         this._micStream = null;
         this._systemAudioStream = null;
         this._mixAudioContext = null;
+        this.micLevel = null;
+        this.systemLevel = null;
 
         // VAD gating state (pre-capture gating for ongoing transcription)
         this._vad = {
@@ -134,7 +136,7 @@ export class RecordingController {
         this.setMeetingRecording = recording => {
             if (!recording) {
                 this.stopMeetingMonitor();
-                if (toggle.checked) status.textContent = 'Checking the active tab every 10 seconds';
+                if (toggle.checked) status.textContent = 'Проверяю активную вкладку каждые 10 секунд';
             }
             if (toggle.checked) calls.recording(recording).catch(reportError);
         };
@@ -165,7 +167,7 @@ export class RecordingController {
                 return;
             }
             if (error || active === false) banner.classList.add('hidden');
-            status.textContent = error || 'Checking the active tab every 10 seconds';
+            status.textContent = error || 'Проверяю активную вкладку каждые 10 секунд';
             if (!provider || this.isRecording || this._starting || this._finishingRecording) return;
             UIHelpers.getElementById('call-provider').textContent = provider + ' in Yab';
             banner.classList.remove('hidden');
@@ -192,10 +194,7 @@ export class RecordingController {
             if (this.isRecording || this._starting || this._finishingRecording) return;
             if (!toggle.checked || banner.classList.contains('hidden')) return;
             this.tabController.switchTab(TABS.RECORD);
-            const selector = UIHelpers.getElementById('capture-mode-select');
-            selector.value = 'both';
-            selector.dispatchEvent(new Event('change'));
-            this.startRecording();
+            this.startRecording('both');
         });
     }
 
@@ -520,6 +519,9 @@ export class RecordingController {
      * @param {{enabled?: boolean, mode?: string, engine?: string}} partial
      */
     _applyVADRuntime(partial = {}) {
+        if (this.isRecording && this.recordingCaptureOptions?.vad) {
+            partial = { ...partial, ...this.recordingCaptureOptions.vad };
+        }
         // Merge simple fields
         if (typeof partial.enabled === 'boolean') this._vad.enabled = partial.enabled;
         if (typeof partial.engine === 'string') this._vad.engine = (partial.engine === 'webrtc' ? 'webrtc' : 'energy');
@@ -630,6 +632,10 @@ export class RecordingController {
 
         const micSource = ctx.createMediaStreamSource(micStream);
         const sysSource = ctx.createMediaStreamSource(systemStream);
+        this.micAnalyser = ctx.createAnalyser();
+        this.micAnalyser.fftSize = 256;
+        this.micSamples = new Uint8Array(this.micAnalyser.frequencyBinCount);
+        micSource.connect(this.micAnalyser);
         this.systemAnalyser = ctx.createAnalyser();
         this.systemAnalyser.fftSize = 256;
         this.systemSamples = new Uint8Array(this.systemAnalyser.frequencyBinCount);
@@ -667,7 +673,7 @@ export class RecordingController {
         }
 
         if (navigator.mediaDevices.getDisplayMedia) {
-            warningTextEl.textContent = 'Includes all system sounds, even in headphones. Allow screen and system audio access when prompted. Video is discarded.';
+            warningTextEl.textContent = 'В запись попадёт весь системный звук, в том числе в наушниках. Разрешите macOS захват экрана и звука. Видео не сохраняется.';
             UIHelpers.removeClass('#system-audio-warning', 'hidden');
             return;
         }
@@ -695,12 +701,14 @@ export class RecordingController {
     /**
      * Start audio recording
      */
-    async startRecording() {
+    async startRecording(captureModeOverride) {
         if (this.isRecording || this._starting || this._finishingRecording) return;
+        const captureOptions = window.studioProfiles?.getCaptureOptions('record');
+        const processingOptions = window.studioProfiles?.getOptions('record') || {};
+        const captureMode = captureModeOverride || captureOptions?.captureMode || this.captureMode || 'microphone';
         this._starting = true;
         try {
             this.dismissMeeting?.();
-            const captureMode = this.captureMode || 'microphone';
 
             let stream;
             if (captureMode === 'microphone') {
@@ -755,6 +763,21 @@ export class RecordingController {
             this.mediaRecorder.onstop = () => this.finishRecording(mimeType);
             
             this.mediaRecorder.start(100); // Collect data every 100ms
+            this.recordingCaptureOptions = captureOptions;
+            this.summaryRequested = !!UIHelpers.getElementById('studio-auto')?.checked;
+            this.proofreadRequested = window.studio?.proofreading?.snapshot('record');
+            this.recordingProcessingOptions = processingOptions;
+            this.activeCaptureMode = captureMode;
+            this.micLevel = this._micStream ? 0 : null;
+            this.systemLevel = this._systemAudioStream ? 0 : null;
+            const ongoingCheckbox = UIHelpers.getElementById('ongoing-transcription');
+            const ongoingEnabled = captureOptions?.ongoingEnabled ?? ongoingCheckbox?.checked;
+            if (ongoingEnabled !== undefined) {
+                this.ongoingTranscription.enabled = ongoingEnabled;
+                const container = UIHelpers.getElementById('ongoing-transcription-container');
+                if (ongoingEnabled) UIHelpers.show(container);
+                else UIHelpers.hide(container);
+            }
             this.isRecording = true;
             this.isPaused = false;
             this.recordingStartTime = Date.now();
@@ -791,7 +814,7 @@ export class RecordingController {
                 this.audioContext = null;
             }
             console.error('Error starting recording:', error);
-            const msg = (this.captureMode !== 'microphone')
+            const msg = (captureMode !== 'microphone')
                 ? `Failed to start recording: ${error.message}`
                 : 'Failed to start recording. Please check microphone permissions.';
             this.statusController.showError(msg);
@@ -811,8 +834,13 @@ export class RecordingController {
         this._systemAudioStream = null;
         if (this._mixAudioContext) this._mixAudioContext.close();
         this._mixAudioContext = null;
+        this.micAnalyser = null;
         this.systemAnalyser = null;
-        UIHelpers.setText('#system-level', '');
+        this.activeCaptureMode = null;
+        this.micLevel = null;
+        this.systemLevel = null;
+        UIHelpers.setText('#system-level', '0%');
+        UIHelpers.setStyle('#studio-system-bar', 'width', '0%');
     }
 
     /**
@@ -948,7 +976,7 @@ export class RecordingController {
     /**
      * Transcribe the recorded audio
      */
-    async transcribeRecording() {
+    async transcribeRecording(processingOptions = window.studioProfiles?.getOptions('record')) {
         if (!this.recordingBlob) {
             this.statusController.showError('No recording to transcribe');
             return;
@@ -958,6 +986,8 @@ export class RecordingController {
         const operation = this.statusController.beginTranscription();
         if (!operation) return;
         this.recordingTranscription = operation;
+        const summaryRequested = this.summaryRequested;
+        const proofread = this.proofreadRequested;
         let unsubscribe;
         try {
             this.statusController.updateStatus('Processing recording...');
@@ -972,8 +1002,9 @@ export class RecordingController {
             });
 
             // Start transcription
-            const result = await window.electronAPI.transcribeAudio(arrayBuffer);
-            console.log('🎬 Manual transcription result from IPC:', result);
+            const result = processingOptions && Object.keys(processingOptions).length > 0
+                ? await window.electronAPI.transcribeAudio(arrayBuffer, null, { processingOptions })
+                : await window.electronAPI.transcribeAudio(arrayBuffer);
             if (typeof this.statusController.isCurrentTranscription === 'function' &&
                 !this.statusController.isCurrentTranscription(operation)) return;
             if (result.canceled) {
@@ -982,6 +1013,10 @@ export class RecordingController {
             }
             
             if (result.success) {
+                if (window.studio && result.historyId) {
+                    await window.studio.completed(result.historyId, 'record', { summaryRequested, proofread });
+                    return result;
+                }
                 const partial = result.partial === true || result.status === 'partial';
                 // Update transcription state
                 this.appState.setTranscriptionState({
@@ -1074,8 +1109,6 @@ export class RecordingController {
      * Clear ongoing transcription content
      */
     clearOngoingTranscription() {
-        console.log('Clearing ongoing transcription');
-        
         const container = UIHelpers.getElementById('ongoing-transcription-text');
         if (container) {
             container.innerHTML = '';
@@ -1159,20 +1192,7 @@ export class RecordingController {
      * @returns {string|null} - Last 1000 characters of transcribed text, or null if no text
      */
     generateContextPrompt() {
-        if (!this.ongoingTranscription.transcriptionText || this.ongoingTranscription.transcriptionText.length === 0) {
-            console.log('📝 No previous transcription text - no context prompt');
-            return null;
-        }
-        
-        // Get last 1000 characters as context for better transcription continuity
-        const contextPrompt = this.ongoingTranscription.transcriptionText.slice(-1000);
-        
-        if (contextPrompt.length > 0) {
-            console.log(`📝 Generated context prompt (${contextPrompt.length} chars): "${contextPrompt.substring(0, 100)}${contextPrompt.length > 100 ? '...' : ''}"`);
-            return contextPrompt;
-        }
-        
-        return null;
+        return this.ongoingTranscription.transcriptionText?.slice(-1000) || null;
     }
 
     /**
@@ -1199,7 +1219,7 @@ export class RecordingController {
             console.warn('Could not load config for VAD; using defaults', e);
         }
         if (!this.isRecording) return;
-        const vadCfg = appConfig?.vad || {};
+        const vadCfg = { ...appConfig?.vad, ...this.recordingCaptureOptions?.vad };
         const silenceIndicator = appConfig?.recording?.silenceIndicator !== false; // default true
 
         // Prepare VAD gating settings
@@ -1275,14 +1295,12 @@ export class RecordingController {
      */
     startChunkRecording() {
         if (!this.ongoingTranscription.enabled || !this.isRecording || this.isPaused) {
-            console.log('Chunk recording stopped - conditions not met');
             return;
         }
 
         try {
             this.ongoingTranscription.chunkCount++;
             const chunkNumber = this.ongoingTranscription.chunkCount;
-            console.log(`✓ Starting chunk ${chunkNumber} (${this.ongoingTranscription.chunkDuration}s duration)`);
             
             // Create a new MediaRecorder for this chunk
             const stream = this.mediaRecorder.stream;
@@ -1298,8 +1316,6 @@ export class RecordingController {
             };
             
             chunkRecorder.onstop = () => {
-                console.log(`Chunk ${chunkNumber} completed, adding to transcription queue`);
-                
                 // Clear the current recorder reference
                 if (this.ongoingTranscription.currentChunkRecorder === chunkRecorder) {
                     this.ongoingTranscription.currentChunkRecorder = null;
@@ -1326,15 +1342,12 @@ export class RecordingController {
             setTimeout(() => {
                 if (chunkRecorder.state === 'recording' && this.ongoingTranscription.currentChunkRecorder === chunkRecorder) {
                     const currentLevel = this.getCurrentAudioLevel();
-                    console.log(`Base duration reached for chunk ${chunkNumber}. Audio level: ${currentLevel}%`);
                     
                     if (currentLevel < this.ongoingTranscription.audioLevelThreshold) {
                         // It's already quiet, stop immediately
-                        console.log(`Immediate stop - quiet moment detected (${currentLevel}% < ${this.ongoingTranscription.audioLevelThreshold}%)`);
                         chunkRecorder.stop();
                     } else {
                         // It's loud, wait for a quiet moment (up to maxExtensionTime)
-                        console.log(`Waiting for quiet moment - audio level ${currentLevel}% too high`);
                         this.ongoingTranscription.pendingStop = true;
                     }
                 }
@@ -1400,7 +1413,6 @@ export class RecordingController {
             this.microphone.connect(processor);
             // Connect to destination with zero output to keep graph alive
             processor.connect(this.audioContext.destination);
-            console.log('VAD: Processor initialized (frameSamples=', this._vad.frameSamples, ', sr=', sampleRate, ')');
         } catch (err) {
             console.error('Failed to setup VAD processor:', err);
             // Fallback to time-based chunking if VAD init fails
@@ -1441,7 +1453,6 @@ export class RecordingController {
                 this._vad.state = this._vad.fn.calibrate(this._vad.calibrationFrames, sampleRate, { adaptive: this._vad.adaptive });
                 this._vad.calibrating = false;
                 this._vad.calibrationFrames = [];
-                console.log('VAD: Calibration complete');
             }
             // During calibration, show Listening
             if (this._vad.silenceIndicator) {
@@ -1525,17 +1536,12 @@ export class RecordingController {
                     const mimeType = this.getMimeType();
                     const chunkBlob = new Blob(chunkData, { type: mimeType });
                     if (chunkBlob.size >= 4096) {
-                        console.log(`VAD chunk ${num} completed, enqueuing (${chunkBlob.size} bytes)`);
                         this.ongoingTranscription.chunkQueue.push({
                             chunkNumber: num,
                             blob: chunkBlob,
                             timestamp: Date.now(),
                         });
-                    } else {
-                        console.log(`VAD chunk ${num} too small (${chunkBlob.size} bytes), dropped`);
                     }
-                } else {
-                    console.log(`VAD chunk ${num} dropped (provisional/too short)`);
                 }
             };
             chunkRecorder.start();
@@ -1571,11 +1577,9 @@ export class RecordingController {
         
         // Validate chunk size
         if (chunkBlob.size < 5120) { // At least 5KB
-            console.log(`Chunk ${chunkNumber} too small (${chunkBlob.size} bytes), skipping`);
             return;
         }
         
-        console.log(`Adding chunk ${chunkNumber} to queue (${chunkBlob.size} bytes)`);
         
         // Add to queue
         this.ongoingTranscription.chunkQueue.push({
@@ -1584,7 +1588,6 @@ export class RecordingController {
             timestamp: Date.now()
         });
         
-        console.log(`Queue now has ${this.ongoingTranscription.chunkQueue.length} chunks waiting`);
     }
 
     /**
@@ -1695,7 +1698,6 @@ export class RecordingController {
         }
         
         this.ongoingTranscription.processingQueue = true;
-        console.log('Started background transcription worker');
         
         // Process queue continuously
         this.processTranscriptionQueue();
@@ -1706,6 +1708,9 @@ export class RecordingController {
      */
     async processTranscriptionQueue() {
         const worker = {};
+        const processingOptions = this.recordingProcessingOptions;
+        const options = processingOptions && Object.keys(processingOptions).length > 0
+            ? { skipStore: true, processingOptions } : { skipStore: true };
         this.transcriptionWorker = worker;
         while (this.transcriptionWorker === worker && this.ongoingTranscription.processingQueue && this.ongoingTranscription.enabled) {
             if (this.ongoingTranscription.chunkQueue.length === 0) {
@@ -1716,7 +1721,6 @@ export class RecordingController {
             
             // Get next chunk from queue
             const queueItem = this.ongoingTranscription.chunkQueue.shift();
-            console.log(`Processing chunk ${queueItem.chunkNumber} from queue (${this.ongoingTranscription.chunkQueue.length} remaining)`);
             
             const operation = this.statusController.beginTranscription(false);
             if (!operation) {
@@ -1728,17 +1732,11 @@ export class RecordingController {
                 const arrayBuffer = await queueItem.blob.arrayBuffer();
 
                 // Decode, segment, and encode voiced subsegments to WAV
-                const { wavBuffers, segments } = await this._segmentChunkToWavs(arrayBuffer);
+                const { wavBuffers } = await this._segmentChunkToWavs(arrayBuffer);
                 if (!wavBuffers || wavBuffers.length === 0) {
-                    console.log(`🧊 Chunk ${queueItem.chunkNumber} had no voiced segments — skipped`);
                     try { VADMetrics.onDroppedChunk(); } catch {}
                     continue;
                 }
-
-                console.log(`✂️  Chunk ${queueItem.chunkNumber}: ${segments.length} voiced segment(s)`);
-                segments.forEach((s, i) => {
-                    console.log(`   • seg#${i + 1}: ${Math.round(s.startMs)}ms → ${Math.round(s.endMs)}ms`);
-                });
 
                 // Maintain rolling prompt context across subsegments
                 let runningPrompt = this.generateContextPrompt();
@@ -1746,7 +1744,7 @@ export class RecordingController {
                 for (let i = 0; i < wavBuffers.length; i++) {
                     if (operation.canceled || this.transcriptionWorker !== worker || !this.ongoingTranscription.processingQueue) break;
                     try { VADMetrics.onSentSegment(1); } catch {}
-                    const subResult = await window.electronAPI.transcribeAudio(wavBuffers[i], runningPrompt || null, { skipStore: true });
+                    const subResult = await window.electronAPI.transcribeAudio(wavBuffers[i], runningPrompt || null, options);
                     if (subResult.canceled) {
                         this.cancelOngoingTranscription();
                         this.statusController.updateStatus('Transcription stopped');
@@ -1767,7 +1765,6 @@ export class RecordingController {
                     }
                     if (subResult.text && subResult.text.trim()) {
                         const cleanText = subResult.text.trim();
-                        console.log(`✓ Chunk ${queueItem.chunkNumber} seg ${i + 1}/${wavBuffers.length}: "${cleanText}"`);
 
                         // Treat each subsegment as an incremental chunk for UI continuity
                         this.ongoingTranscription.chunks.push(cleanText);
@@ -1780,8 +1777,6 @@ export class RecordingController {
 
                         // Update prompt for next subsegment (rollover context)
                         runningPrompt = this.generateContextPrompt();
-                    } else {
-                        console.log(`Chunk ${queueItem.chunkNumber} seg ${i + 1}/${wavBuffers.length} returned empty (likely silence)`);
                     }
                 }
                 
@@ -1794,7 +1789,6 @@ export class RecordingController {
             }
         }
         
-        console.log('Background transcription worker stopped');
         if (this.transcriptionWorker === worker) {
             this.ongoingTranscription.processingQueue = false;
             this.transcriptionWorker = null;
@@ -1805,7 +1799,6 @@ export class RecordingController {
      * Stop the background transcription worker
      */
     stopTranscriptionWorker() {
-        console.log('Stopping background transcription worker');
         this.transcriptionWorker = null;
         this.ongoingTranscription.processingQueue = false;
     }
@@ -1817,14 +1810,14 @@ export class RecordingController {
         this.ongoingTranscription.enabled = false;
         this.stopOngoingTranscription();
         this.ongoingTranscription.chunkQueue = [];
-        const checkbox = UIHelpers.getElementById('ongoing-transcription');
-        if (checkbox) checkbox.checked = false;
-        this.appState.setRecordingState({ ongoingTranscription: false });
+        if (this.recordingCaptureOptions?.ongoingEnabled === undefined) {
+            const checkbox = UIHelpers.getElementById('ongoing-transcription');
+            if (checkbox) checkbox.checked = false;
+            this.appState.setRecordingState({ ongoingTranscription: false });
+        }
     }
 
     stopOngoingTranscription() {
-        console.log('Stopping ongoing transcription');
-        
         // Stop current chunk recorder if active
         if (this.ongoingTranscription.currentChunkRecorder) {
             if (this.ongoingTranscription.currentChunkRecorder.state === 'recording') {
@@ -1857,8 +1850,6 @@ export class RecordingController {
      * Pause ongoing transcription
      */
     pauseOngoingTranscription() {
-        console.log('Pausing ongoing transcription');
-        
         // Stop current chunk recorder if active
         if (this.ongoingTranscription.currentChunkRecorder) {
             if (this.ongoingTranscription.currentChunkRecorder.state === 'recording') {
@@ -1890,7 +1881,6 @@ export class RecordingController {
             return;
         }
         
-        console.log('Resuming ongoing transcription');
         // If VAD is enabled, show Listening and re-setup processor; else Recording
         if (this._vad.enabled && this._vad.silenceIndicator) {
             UIHelpers.setText('#ongoing-transcription-status', 'Listening...');
@@ -1917,7 +1907,19 @@ export class RecordingController {
      */
     updateRecordingUI() {
         const modeSelector = UIHelpers.getElementById('capture-mode-select');
-        if (modeSelector) modeSelector.disabled = this.isRecording;
+        if (modeSelector) {
+            const configured = window.studioProfiles?.getCaptureOptions('record')?.captureMode;
+            modeSelector.disabled = this.isRecording || !!configured;
+            modeSelector.value = this.activeCaptureMode || configured || this.captureMode || 'microphone';
+        }
+        const ongoingCheckbox = UIHelpers.getElementById('ongoing-transcription');
+        if (ongoingCheckbox) {
+            const overridden = this.recordingCaptureOptions?.ongoingEnabled !== undefined;
+            ongoingCheckbox.disabled = this.isRecording && overridden;
+            if (overridden) ongoingCheckbox.checked = this.isRecording
+                ? this.ongoingTranscription.enabled
+                : !!this.appState.getRecordingState().ongoingTranscription;
+        }
         const indicator = UIHelpers.getElementById('record-indicator');
         const statusText = UIHelpers.getElementById('record-status-text');
         const startBtn = UIHelpers.getElementById('start-record-btn');
@@ -1932,7 +1934,7 @@ export class RecordingController {
             // Currently recording
             UIHelpers.addClass(indicator, 'recording');
             UIHelpers.removeClass(indicator, 'paused');
-            UIHelpers.setText(statusText, 'Recording...');
+            UIHelpers.setText(statusText, 'Идёт запись');
             UIHelpers.hide(startBtn);
             UIHelpers.show(pauseBtn);
             UIHelpers.hide(resumeBtn);
@@ -1944,7 +1946,7 @@ export class RecordingController {
             // Recording paused
             UIHelpers.removeClass(indicator, 'recording');
             UIHelpers.addClass(indicator, 'paused');
-            UIHelpers.setText(statusText, 'Paused');
+            UIHelpers.setText(statusText, 'Пауза');
             UIHelpers.hide(startBtn);
             UIHelpers.hide(pauseBtn);
             UIHelpers.show(resumeBtn);
@@ -1956,7 +1958,7 @@ export class RecordingController {
             // Recording completed
             UIHelpers.removeClass(indicator, 'recording');
             UIHelpers.removeClass(indicator, 'paused');
-            UIHelpers.setText(statusText, 'Recording ready');
+            UIHelpers.setText(statusText, 'Запись готова');
             UIHelpers.show(startBtn);
             UIHelpers.hide(pauseBtn);
             UIHelpers.hide(resumeBtn);
@@ -1965,10 +1967,10 @@ export class RecordingController {
             UIHelpers.show(clearBtn);
             UIHelpers.show(transcribeBtn);
         } else {
-            // Ready to record
+            // Можно записывать
             UIHelpers.removeClass(indicator, 'recording');
             UIHelpers.removeClass(indicator, 'paused');
-            UIHelpers.setText(statusText, 'Ready to record');
+            UIHelpers.setText(statusText, 'Можно записывать');
             UIHelpers.show(startBtn);
             UIHelpers.hide(pauseBtn);
             UIHelpers.hide(resumeBtn);
@@ -2010,10 +2012,10 @@ export class RecordingController {
             
             // Auto-transcribe if enabled
             const recordingState = this.appState.getRecordingState();
-            if (recordingState.autoTranscribe) {
-                this.transcribeRecording();
+            if (recordingState.autoTranscribe ?? recordingState.settings?.autoTranscribe) {
+                this.transcribeRecording(this.recordingProcessingOptions);
             } else {
-                this.statusController.updateStatus('Recording completed. Use the buttons below to save, transcribe, or clear the recording.');
+                this.statusController.updateStatus('Запись завершена. Сохраните аудио или запустите расшифровку.');
             }
             
         } catch (error) {
@@ -2179,7 +2181,7 @@ export class RecordingController {
         ctx.textAlign = 'center';
         if (canvas.width < 400) {
             // Compact message for corner visualization
-            ctx.fillText('🎵 Audio waveform', canvas.width / 2, canvas.height / 2);
+            ctx.fillText('🎵 Уровень звука', canvas.width / 2, canvas.height / 2);
         } else {
             // Full message for larger canvas
             ctx.fillText('Audio visualization will appear here during recording', canvas.width / 2, canvas.height / 2);
@@ -2247,6 +2249,12 @@ export class RecordingController {
         // Reset audio level
         UIHelpers.setStyle('#audio-level-bar', 'width', '0%');
         UIHelpers.setText('#audio-level-text', '0%');
+        if (this.micLevel !== null) this.micLevel = 0;
+        if (this.systemLevel !== null) {
+            this.systemLevel = 0;
+            UIHelpers.setText('#system-level', '0%');
+            UIHelpers.setStyle('#studio-system-bar', 'width', '0%');
+        }
     }
 
     /**
@@ -2256,10 +2264,12 @@ export class RecordingController {
         if (!this.analyser) return;
         
         this.analyser.getByteFrequencyData(this.dataArray);
-        if (this.systemAnalyser) {
-            this.systemAnalyser.getByteFrequencyData(this.systemSamples);
-            const level = Math.round(Math.max(...this.systemSamples) * 100 / 255);
-            UIHelpers.setText('#system-level', 'System ' + level + '%');
+        if (this.systemLevel !== null) {
+            this.systemAnalyser?.getByteFrequencyData(this.systemSamples);
+            const samples = this.systemAnalyser ? this.systemSamples : this.dataArray;
+            this.systemLevel = Math.round(Math.max(...samples) * 100 / 255);
+            UIHelpers.setText('#system-level', this.systemLevel + '%');
+            UIHelpers.setStyle('#studio-system-bar', 'width', this.systemLevel + '%');
         }
 
         // Calculate average volume
@@ -2273,9 +2283,14 @@ export class RecordingController {
         // Store current level for smart chunking
         this.currentAudioLevel = percentage;
         
-        // Update UI
-        UIHelpers.setStyle('#audio-level-bar', 'width', `${percentage}%`);
-        UIHelpers.setText('#audio-level-text', `${percentage}%`);
+        if (this.micLevel !== null) {
+            this.micAnalyser?.getByteFrequencyData(this.micSamples);
+            const samples = this.micAnalyser ? this.micSamples : this.dataArray;
+            this.micLevel = Math.round(Math.max(...samples) * 100 / 255);
+        }
+        const displayLevel = this.micAnalyser ? this.micLevel : percentage;
+        UIHelpers.setStyle('#audio-level-bar', 'width', `${displayLevel}%`);
+        UIHelpers.setText('#audio-level-text', `${displayLevel}%`);
         
         // Check if we should stop a pending chunk during quiet moment
         this.checkSmartChunkStop();
@@ -2302,19 +2317,11 @@ export class RecordingController {
         const maxTimeReached = chunkAge >= (this.ongoingTranscription.chunkDuration * 1000 + this.ongoingTranscription.maxExtensionTime);
         
         if (isQuiet || maxTimeReached) {
-            const reason = isQuiet ? `quiet moment (${currentLevel}% < ${this.ongoingTranscription.audioLevelThreshold}%)` : 'max extension time reached';
-            console.log(`✂️ Smart stop: ${reason}, chunk age: ${Math.round(chunkAge/1000)}s`);
-            
             // Stop the current chunk
             if (this.ongoingTranscription.currentChunkRecorder.state === 'recording') {
                 this.ongoingTranscription.currentChunkRecorder.stop();
             }
             this.ongoingTranscription.pendingStop = false;
-        }
-        // Reduced logging - only log every 500ms while waiting
-        else if (!this.lastWaitingLog || Date.now() - this.lastWaitingLog > 500) {
-            console.log(`⏳ Waiting for quiet moment: ${currentLevel}% (need < ${this.ongoingTranscription.audioLevelThreshold}%)`);
-            this.lastWaitingLog = Date.now();
         }
     }
 
@@ -2331,7 +2338,6 @@ export class RecordingController {
         this.recordingAutoSave.savedChunks = [];
         const recordingState = this.appState.getRecordingState();
         if (!recordingState.enableAutoSave) {
-            console.log('Auto-save disabled');
             return;
         }
 
@@ -2346,7 +2352,6 @@ export class RecordingController {
             // Store temp directory path
             this.recordingAutoSave.tempDirectory = paths.temp;
             
-            console.log(`Auto-save session initialized: ${this.recordingAutoSave.sessionId}`);
         } catch (error) {
             console.error('Failed to initialize auto-save session:', error);
             // Disable auto-save if initialization fails
@@ -2371,7 +2376,6 @@ export class RecordingController {
             }
         }, recordingState.autoSaveInterval || 60000);
 
-        console.log(`Auto-save timer started (interval: ${recordingState.autoSaveInterval || 60000}ms)`);
     }
 
     /**
@@ -2381,7 +2385,6 @@ export class RecordingController {
         if (this.recordingAutoSave.autoSaveTimer) {
             clearInterval(this.recordingAutoSave.autoSaveTimer);
             this.recordingAutoSave.autoSaveTimer = null;
-            console.log('Auto-save timer stopped');
         }
     }
 
@@ -2452,8 +2455,6 @@ export class RecordingController {
         }
 
         try {
-            console.log(`Combining ${this.recordingAutoSave.savedChunks.length} saved chunks with final recording`);
-            
             const chunkBlobs = [];
             
             // Load all saved chunks
@@ -2489,7 +2490,6 @@ export class RecordingController {
             return;
         }
 
-        console.log(`Cleaning up ${snapshot.savedChunks.length} auto-save files`);
         
         const failedChunks = [];
         for (const chunkInfo of snapshot.savedChunks) {
@@ -2500,9 +2500,6 @@ export class RecordingController {
                 failedChunks.push(chunkInfo);
             }
         }
-
-        const deletedCount = snapshot.savedChunks.length - failedChunks.length;
-        console.log(`Deleted ${deletedCount} chunks, ${failedChunks.length} failed`);
 
         if (failedChunks.length > 0) {
             console.warn('Some auto-save files could not be deleted:', failedChunks);
@@ -2587,6 +2584,5 @@ export class RecordingController {
             this.audioContext.close();
         }
 
-        console.log('RecordingController destroyed');
     }
 }

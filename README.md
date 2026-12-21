@@ -46,22 +46,16 @@ A Node.js desktop application that provides a user-friendly interface for OpenAI
 
 ## Usage
 
-### Transcribing Files
+### Whisper Studio prototype on macOS
 
-1. Click the "Upload" button or drag and drop a file into the designated area
-2. Select an audio or video file from your computer
-3. Wait for the transcription to complete
-4. View and edit the transcription in the editor
-5. Download the transcription using the "Download" button
+Run `npm run start:studio` from the prototype checkout. This builds the renderer and starts Electron with a separate profile in `~/Library/Application Support/Whisper Studio`. The library and application configuration live under this checkout's `data/`. Saved profiles, notes, collections, stars, task progress, AI templates and AI history live in the Electron profile. Keep both directories if you want to retain your work.
 
-### Recording Audio
-
-1. Click the "Record" button to start recording
-2. Speak clearly into your microphone
-3. Click "Stop" when finished
-4. Wait for the transcription to complete
-5. View and edit the transcription in the editor
-6. Download the transcription using the "Download" button
+- **Импорт** accepts multiple audio and video files. Use **Параметры** to configure the queue or select one file for separate settings. Profiles can be saved and duplicated. Install missing Whisper models in the general settings.
+- **Запись** offers microphone, system audio or both. On macOS you can pause, resume and stop from the menu bar. Automatic Codex summaries are off by default. Enabling them sends the completed recording transcript to Codex after local transcription.
+- **Отправить текст в Codex для вычитки** is off by default. Enable it before starting a recording, submitting an import queue or creating a full version in **Новый запуск**. For a repeat run, Codex receives only the new transcript. Successful proofreading makes the corrected version primary and keeps both the raw result and all earlier versions. The three checkboxes reset on restart and share a saved model and reasoning level (defaults to gpt-6-luna with Extra High). Only completed, nonempty transcripts go to Codex for proofreading. Audio stays local to this step. Studio removes explicit noise markers. Codex formats the transcript and can correct recognition errors supported by context, including phonetic spellings of technical terms. Studio checks digits, selected symbols and negations locally. If words change, a separate request to the selected Codex model compares that fragment with the original for meaning and factual consistency. This costs extra time and tokens. When a long passage fails a check, Studio retries shorter fragments and keeps the original wording wherever a correction cannot be verified. Unclear speech markers stay in the text without prompting for manual review. A failed request or a result with no verified fragments leaves the original version selected. The original with timestamps remains available in **Версии**. Automatic summaries use the primary text after proofreading, including the original if proofreading fails.
+- **Библиотека** supports transcript search, dates, types, tags and collections. Imported media stays at the original path. Moving it disables playback and repeat processing. Supported recordings are stored alongside their transcripts in `data/transcriptions/`. Deleting an entry also deletes the managed recording and versions. Imported files are left in place.
+- **Текст** links timestamped segments to playback. **Редактор** lets you edit and export text. A saved edit or new run creates a separate version. In **Версии**, compare versions and choose which one is primary. A previous summary is marked when its source differs from the primary.
+- **AI-студия** runs a prompt on a selected version via Codex, Claude or Ollama. Review the provider, model and prompt before confirming remote processing. **Спросить по материалам** sends up to eight selected primary texts and the question history to Sol after confirmation. The answers link to verified quotes. **Задачи по встречам** collects tasks from Russian and English summaries.
 
 ### Stopping and Resuming a Transcription
 
@@ -72,13 +66,13 @@ A Node.js desktop application that provides a user-friendly interface for OpenAI
 
 ### Recording calls with headphones
 
-In **Record Audio**, select **Microphone + System audio**. The app remembers your choice. When someone else speaks, check the **System** percentage. It measures the computer output separately from the mixed recording. The recording includes other apps and notification sounds too.
+In **Запись**, select the microphone and system audio option. The app remembers your choice. When someone else speaks, check the **System** percentage. It measures the computer output separately from the mixed recording. The recording includes other apps and notification sounds too.
 
 On macOS, allow microphone and screen/system audio recording when prompted. Restart the app after changing permissions. See [system audio capture](docs/features/system-audio-capture.md) for troubleshooting.
 
 ### Yab meeting detection
 
-Enable **Detect meetings in Yab** under **Record Audio**. Install the `yab` command from Yab Settings → Developers and enable agent access. No extension is needed. While Whisper Wrapper is open, it checks the active tab every ten seconds. A Google Meet, Zoom or Teams meeting URL can trigger the prompt even in the lobby. Background tabs and desktop meeting clients do not trigger it.
+Enable **Напоминания о встречах в Yab** under **Запись**. Install the `yab` command from Yab Settings → Developers and enable agent access. No extension is needed. While Whisper Wrapper is open, it checks the active tab every ten seconds. A Google Meet, Zoom or Teams meeting URL can trigger the prompt even in the lobby. Background tabs and desktop meeting clients do not trigger it.
 
 When a new meeting is detected, a small reminder appears above other windows on the display with your pointer. It leaves keyboard focus in your current app. Choose **Записать** to open Whisper Wrapper and record your microphone and all system audio, or **Пропустить** to dismiss it. The reminder closes when you start recording manually, leave the meeting tab or turn detection off. If the popup fails to load, the app tries a desktop notification.
 
@@ -96,7 +90,7 @@ The Library remembers the summary model and knowledge model separately on this d
 
 Expand **Промпт для саммари** or **Промпт для базы** to see the application prompt including the transcript before sending. Select a domain first for the knowledge preview. Previewing reads local data and does not submit a model request. The prompt templates live in [callLibrary.js](src/services/callLibrary.js).
 
-- **Саммари · Codex** replaces the saved summary while keeping the title and tags. Quick summaries use the transcript language.
+- **Название и саммари · Codex** generates a short title based on the conversation and a summary in the transcript language in one request. Tags stay unchanged. After you rename a call with the pencil button, **Саммари · Codex** updates only its summary. Older entries lack a manual rename marker, so save their titles with the pencil button before summarizing if you want to keep them.
 - **Загрузка в базу** lists active domains in `~/workspace/knowledge`. Choose one, optionally give a meeting date, participants and series, then click **Сохранить через Codex**. Resume incomplete calls first.
 
 The upload uses your local `knowledge-call` skill and `bin/kb` CLI. Codex reads relevant domain context and drafts an English meeting entry. The app verifies selected quotations against the transcript, adds them as a source, and creates a reference or adds to an existing meeting series. The app uses `kb plan` and `kb apply` for the write, then runs indexing and lint. If indexing fails after the save, the Library shows a warning and the saved path. Run `bin/kb index --embed` from the vault to retry indexing.

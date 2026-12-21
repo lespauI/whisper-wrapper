@@ -4,6 +4,7 @@
  */
 
 import { STATUS_MESSAGES, CSS_CLASSES } from '../utils/Constants.js';
+import { UploadProgress } from './UploadProgress.js';
 import { UIHelpers } from '../utils/UIHelpers.js';
 
 export class StatusController {
@@ -187,13 +188,19 @@ export class StatusController {
      * Show upload/file processing progress
      * @param {boolean} show - Whether to show progress
      */
-    showProgress(show) {
+    showProgress(show, filePath) {
         const uploadArea = UIHelpers.getElementById('file-upload');
         const progressArea = UIHelpers.getElementById('upload-progress');
         
+        this.uploadProgress?.stop();
+        this.uploadProgress = null;
         if (show) {
             UIHelpers.addClass(uploadArea, CSS_CLASSES.HIDDEN);
             UIHelpers.removeClass(progressArea, CSS_CLASSES.HIDDEN);
+            if (filePath && progressArea?.querySelector('.progress-file')) {
+                this.uploadProgress = new UploadProgress(progressArea, filePath, this);
+                progressArea.parentElement.scrollTop = 0;
+            }
         } else {
             UIHelpers.removeClass(uploadArea, CSS_CLASSES.HIDDEN);
             UIHelpers.addClass(progressArea, CSS_CLASSES.HIDDEN);
@@ -227,32 +234,15 @@ export class StatusController {
      * @param {Object} progress - Progress data object
      */
     updateTranscriptionProgress(progress) {
-        const progressText = UIHelpers.querySelector('.progress-text');
+        if (progress.stage) return this.uploadProgress?.update(progress);
         const loadingText = UIHelpers.querySelector('#transcription-loading p');
         
         if (progress.status === 'processing') {
-            if (progressText) {
-                UIHelpers.setText(progressText, progress.message);
-            }
             if (loadingText) {
                 UIHelpers.setText(loadingText, progress.message);
             }
         } else if (progress.status === 'error') {
             this.showError(progress.message);
-        }
-    }
-
-    /**
-     * Update progress bar
-     * @param {string} selector - Progress bar selector
-     * @param {number} percentage - Progress percentage (0-100)
-     */
-    updateProgressBar(selector, percentage) {
-        const progressBar = UIHelpers.querySelector(selector);
-        const progressFill = progressBar ? progressBar.querySelector('.progress-fill') : null;
-        
-        if (progressFill) {
-            progressFill.style.width = `${Math.max(0, Math.min(100, percentage))}%`;
         }
     }
 

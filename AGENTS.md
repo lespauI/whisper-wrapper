@@ -59,6 +59,8 @@ Run `npm start` for development.
   `execFile` or `spawn` and keep user input out of shell commands.
 - Preserve original recordings and transcripts during AI processing. Maintain
   compatibility with saved settings, library entries and partial checkpoints.
+- When proofreading, allow recognition fixes supported by context, such as
+  «тимс» to «Teams». Check that wording changes preserve meaning and facts.
 - Treat transcripts and model output as untrusted data. Keep previews local.
   Require a user action for sending content to external models or writing to
   the knowledge base. Account for latency and cost when adding model calls.

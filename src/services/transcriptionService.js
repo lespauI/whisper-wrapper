@@ -103,7 +103,6 @@ class TranscriptionService {
         const persistSourceAudio = options.persistSourceAudio !== false;
         console.log('🎯 TranscriptionService: Starting file transcription...');
         console.log(`📁 File path: ${filePath}`);
-        console.log('⚙️ Options:', options);
         
         try {
             if (!this.isAvailable()) {
@@ -113,6 +112,7 @@ class TranscriptionService {
 
             const whisperOptions = {
                 signal: options.signal,
+                onProgress: options.onProgress,
                 model: options.model || this.model,
                 language: options.language || this.language,
                 translate: options.translate || false,
@@ -126,11 +126,9 @@ class TranscriptionService {
             
             // Only add initialPrompt if useInitialPrompt is true
             if (whisperOptions.useInitialPrompt) {
-                whisperOptions.initialPrompt = options.initialPrompt || this.initialPrompt;
+                whisperOptions.initialPrompt = options.initialPrompt ?? this.initialPrompt;
             }
 
-            console.log('🎯 TranscriptionService: Calling LocalWhisperService with options:', whisperOptions);
-            
             // Log initial prompt status
             if (whisperOptions.initialPrompt && whisperOptions.useInitialPrompt) {
                 console.log(`🔤 TranscriptionService: Using initial prompt (${whisperOptions.initialPrompt.length} chars)`);

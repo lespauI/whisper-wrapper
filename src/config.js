@@ -90,6 +90,8 @@ function loadConfig() {
             return JSON.parse(fileContent);
         } else {
             console.log(`⚠️ Config file not found. Creating default configuration.`);
+            const installed = name => fs.existsSync(path.join(defaultConfig.whisper.modelsDirectory, 'ggml-' + name + '.bin'));
+            if (!installed('base') && installed('tiny')) defaultConfig.whisper.defaultModel = 'tiny';
             saveConfig(defaultConfig);
             return defaultConfig;
         }

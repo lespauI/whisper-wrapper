@@ -39,6 +39,9 @@ function createWindow() {
     console.log(`🔧 Environment: NODE_ENV=${process.env.NODE_ENV}, isDev=${isDev}, isPackaged=${app.isPackaged}`);
     console.log(`🌐 Loading URL: ${startUrl}`);
   
+    mainWindow.webContents.on('will-navigate', (event, url) => {
+        if (url.split('#')[0] !== new URL(startUrl).href) event.preventDefault();
+    });
     mainWindow.loadURL(startUrl);
 
     // Show window when ready to prevent visual flash
@@ -76,13 +79,14 @@ app.whenReady().then(() => {
 
     // Initialize IPC handlers
     const handlers = new IPCHandlers(mainWindow);
+    const control = require('./studio-controls')(mainWindow, startUrl);
     setupCallHandlers(mainWindow, startUrl, new CallLibrary(handlers.transcriptionStoreService));
     
     // Initialize Refinement handlers
     new RefinementHandlers();
 
     // Set up application menu
-    const menu = require('./menu');
+    const menu = require('./menu')(control);
     Menu.setApplicationMenu(menu);
 
     // Temporary: log VAD configuration to confirm presence/persistence during startup

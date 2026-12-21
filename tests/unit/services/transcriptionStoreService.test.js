@@ -331,6 +331,33 @@ describe('TranscriptionStoreService', () => {
       expect(idx[0].title).toBe('New Title');
     });
 
+    it('protects a manually saved title across restarts, summaries, metadata refresh and resume', async () => {
+      const { id } = await service.store('Text');
+      await service.update(id, { title: 'My title' });
+      const reopened = new TranscriptionStoreService();
+      const entry = await reopened.saveCallResult(id, 'Text', { title: 'Late AI title', summary: 'New summary' });
+      expect(entry).toMatchObject({ title: 'My title', titleEdited: true, summary: 'New summary' });
+      expect((await reopened.regenerateMeta(id)).title).toBe('My title');
+      expect((await reopened.updateResult(id, 'Full text')).title).toBe('My title');
+      expect((await new TranscriptionStoreService().get(id)).entry.title).toBe('My title');
+    });
+
+    it('keeps auto titles editable by Codex after label updates or blank rename attempts', async () => {
+      const { id } = await service.store('Text');
+      await service.update(id, { labels: ['keep'], title: '   ' });
+      await service.saveCallResult(id, 'Text', { title: 'First', summary: 'One' });
+      await service.saveCallResult(id, 'Text', { title: 'Second', summary: 'Two' });
+      expect((await new TranscriptionStoreService().get(id)).entry)
+        .toMatchObject({ title: 'Second', summary: 'Two', labels: ['keep'] });
+    });
+
+    it('does not lock a title when saving a rename fails', async () => {
+      const { id } = await service.store('Text');
+      jest.spyOn(service, '_saveIndex').mockImplementationOnce(() => { throw new Error('Disk full'); });
+      await expect(service.update(id, { title: 'Failed edit' })).rejects.toThrow('Disk full');
+      expect((await service.saveCallResult(id, 'Text', { title: 'Generated' })).title).toBe('Generated');
+    });
+
     it('updates the labels of an existing entry', async () => {
       const entry = await service.store('Some text', {});
       const updated = await service.update(entry.id, { labels: ['foo', 'bar'] });
@@ -447,6 +474,56 @@ describe('TranscriptionStoreService', () => {
       expect(updated.summary).toBe('New summary');
       expect(updated.labels).toEqual(['new']);
       expect(updated.metaStatus).toBe('success');
+    });
+  });
+
+  describe('Studio versions', () => {
+    it('retains the original recording and version after reopening and reindexing', async () => {
+      const audio = Buffer.from('RIFF1234WAVE synthetic payload');
+      const entry = await service.store('Original text', {
+        recordingAudio: audio,
+        settings: { model: 'base' },
+        segments: [{ start: 0, end: 1, text: 'Original text' }]
+      });
+      await service.update(entry.id, { title: 'Edited title', labels: ['office'] });
+      const version = service.addVersion(entry.id, 'Reviewed text', { settings: { model: 'tiny' } });
+      service.selectVersion(entry.id, version.id);
+      fs.unlinkSync(path.join(testDataDir, `${entry.id}.txt`));
+      const reopened = new TranscriptionStoreService();
+      expect(await reopened.reindex()).toBe(1);
+      expect(await reopened.get(entry.id)).toMatchObject({ text: 'Reviewed text', entry: {
+        title: 'Edited title', labels: ['office'], summary: 'Test summary.', summaryVersionId: 'original'
+      } });
+      expect(reopened.getVersion(entry.id, 'original')).toMatchObject({
+        text: 'Original text', segments: [{ start: 0, end: 1, text: 'Original text' }], settings: { model: 'base' }
+      });
+      const recordingPath = reopened.getSourcePath(entry.id);
+      expect(path.extname(recordingPath)).toBe('.wav');
+      expect(fs.readFileSync(recordingPath)).toEqual(audio);
+      await reopened.delete(entry.id);
+      expect(fs.existsSync(recordingPath)).toBe(false);
+      expect(reopened.getVersions(entry.id)).toEqual([]);
+    });
+
+    it('retains partial text and checkpoint references when a completed version becomes primary', async () => {
+      const resumeId = 'c'.repeat(64);
+      const entry = await service.store('Partial text', { partial: true, resumeId, settings: { model: 'base' } });
+      const version = service.addVersion(entry.id, 'Reviewed', { partial: false });
+      service.selectVersion(entry.id, version.id);
+      expect(entry).toMatchObject({ partial: false, resumeId: null });
+      expect(service.referencesResumeJob(resumeId, entry.id)).toBe(true);
+      expect(service.getVersion(entry.id, 'original')).toMatchObject({ partial: true, resumeId, text: 'Partial text' });
+    });
+
+    it('filters primary transcript text within inclusively bounded local calendar days', async () => {
+      const before = await service.store('Training handoff before the selected day');
+      before.date = new Date(2026, 8, 24, 23, 59, 59, 999).toISOString();
+      const onDate = await service.store('Training handoff on the selected day');
+      onDate.date = new Date(2026, 8, 25, 23, 59, 59, 999).toISOString();
+      const after = await service.store('Training handoff after the selected day');
+      after.date = new Date(2026, 8, 26, 0, 0, 0, 0).toISOString();
+      expect(service.list({ query: 'training handoff', dateFrom: '2026-09-25', dateTo: '2026-09-25' }))
+        .toEqual([onDate]);
     });
   });
 

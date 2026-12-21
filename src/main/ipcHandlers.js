@@ -12,6 +12,8 @@ const TranscriptionService = require('../services/transcriptionService');
 const RecordingService = require('../services/recordingService');
 const TranscriptionStoreService = require('../services/transcriptionStoreService');
 const MeetingNotesService = require('../services/meetingNotesService');
+const { getResumableJob, sliceAudio } = require('../services/resumableTranscription');
+const { transcriptionSettings, isStandardModel } = require('../services/studio-transcription-options');
 const config = require('../config');
 
 const MAX_RECORDING_CHUNK_BYTES = 100 * 1024 * 1024;
@@ -23,6 +25,7 @@ class IPCHandlers {
     constructor(mainWindow = null) {
         this.mainWindow = mainWindow;
         this.activeTranscriptions = new Map();
+        this.selectedAudioFiles = new Map();
         this.recordingSessions = new Map();
         this.fileService = new FileService();
         this.transcriptionService = new TranscriptionService();
@@ -36,13 +39,19 @@ class IPCHandlers {
     setupHandlers() {
         // File dialog handlers
         ipcMain.handle('dialog:openFile', this.handleOpenFile.bind(this));
+        ipcMain.handle('dialog:authorizeDroppedFile', this.handleAuthorizeDroppedFile.bind(this));
         ipcMain.handle('dialog:saveFile', this.handleSaveFile.bind(this));
 
         // Transcription handlers
-        ipcMain.handle('transcription:file', (event, filePath) =>
-            this.runTranscription(event, signal => this.handleTranscribeFile(event, filePath, signal)));
-        ipcMain.handle('transcription:audio', (event, audioData, prompt = null, options = {}) =>
-            this.runTranscription(event, signal => this.handleTranscribeAudio(event, audioData, prompt, options, signal)));
+        ipcMain.handle('transcription:file', (event, filePath, options) => {
+            this._assertTrustedRenderer(event);
+            const sourcePath = this._requireSelectedAudio(filePath);
+            return this.runTranscription(event, signal => this.handleTranscribeFile(event, sourcePath, signal, options));
+        });
+        ipcMain.handle('transcription:audio', (event, audioData, prompt = null, options = {}) => {
+            this._assertTrustedRenderer(event);
+            return this.runTranscription(event, signal => this.handleTranscribeAudio(event, audioData, prompt, options, signal));
+        });
         ipcMain.handle('transcription:resume', (event, historyId) =>
             this.runTranscription(event, signal => this.handleResumeTranscription(event, historyId, signal)));
         ipcMain.handle('transcription:cancel', this.handleCancelTranscription.bind(this));
@@ -90,6 +99,12 @@ class IPCHandlers {
         ipcMain.handle('transcriptions:delete', this.handleTranscriptionsDelete.bind(this));
         ipcMain.handle('transcriptions:reindex', this.handleTranscriptionsReindex.bind(this));
         ipcMain.handle('transcriptions:regenerateMeta', this.handleTranscriptionsRegenerateMeta.bind(this));
+        ipcMain.handle('transcriptions:previewFile', (event, request) =>
+            this.runTranscription(event, signal => this.handlePreviewFile(event, request, signal)));
+        ipcMain.handle('transcriptions:reprocess', (event, request) =>
+            this.runTranscription(event, signal => this.handleReprocessTranscription(event, request, signal)));
+        ipcMain.handle('transcriptions:saveVersion', this.handleSaveTranscriptVersion.bind(this));
+        ipcMain.handle('transcriptions:selectVersion', this.handleSelectTranscriptVersion.bind(this));
 
         // Audio source handlers
         ipcMain.handle('recording:getAudioSources', this.handleGetAudioSources.bind(this));
@@ -167,7 +182,7 @@ class IPCHandlers {
 
     _getRecordingsDirectory(create = false) {
         const { app } = require('electron');
-        const tempDir = fs.realpathSync(app.getPath('temp'));
+        const tempDir = fs.realpathSync(app.getPath(process.env.WHISPER_STUDIO === '1' ? 'userData' : 'temp'));
         const recordingsDir = path.join(tempDir, 'whisper-wrapper-recordings');
         if (create && !fs.existsSync(recordingsDir)) {
             fs.mkdirSync(recordingsDir, { recursive: true, mode: 0o700 });
@@ -272,8 +287,9 @@ class IPCHandlers {
         return result;
     }
 
-    async handleOpenFile() {
+    async handleOpenFile(event) {
         try {
+            this._assertTrustedRenderer(event);
             const dialogOptions = {
                 title: 'Select Audio or Video File',
                 filters: [
@@ -294,7 +310,7 @@ class IPCHandlers {
                         extensions: ['*']
                     }
                 ],
-                properties: ['openFile']
+                properties: ['openFile', 'multiSelections']
             };
 
             // Add parent window if available to ensure proper modal behavior on macOS
@@ -308,16 +324,48 @@ class IPCHandlers {
 
             const filePath = result.filePaths[0];
             const fileInfo = this.fileService.getFileInfo(filePath);
+            if (event) {
+                for (const selected of result.filePaths) this._authorizeSelectedAudio(selected);
+            }
 
             return {
                 canceled: false,
                 filePath,
+                ...(result.filePaths.length > 1 ? { filePaths: result.filePaths } : {}),
                 fileInfo
             };
         } catch (error) {
             console.error('Error opening file dialog:', error);
             throw new Error(`Failed to open file dialog: ${error.message}`);
         }
+    }
+
+    _authorizeSelectedAudio(filePath) {
+        if (typeof filePath !== 'string' || filePath.length > 4096 || !path.isAbsolute(filePath)) {
+            throw new Error('Invalid audio file path');
+        }
+        const source = fs.realpathSync(filePath);
+        const stat = fs.statSync(source);
+        if (!stat.isFile()) throw new Error('Audio source must be a regular file');
+        this.selectedAudioFiles.set(filePath, { source, inode: stat.ino, device: stat.dev });
+        return filePath;
+    }
+
+    handleAuthorizeDroppedFile(event, filePath) {
+        this._assertTrustedRenderer(event);
+        return this._authorizeSelectedAudio(filePath);
+    }
+
+    _requireSelectedAudio(filePath) {
+        const approved = this.selectedAudioFiles.get(filePath);
+        if (!approved || fs.realpathSync(filePath) !== approved.source) {
+            throw new Error('Select or drop the audio file before processing it');
+        }
+        const stat = fs.statSync(approved.source);
+        if (!stat.isFile() || stat.ino !== approved.inode || stat.dev !== approved.device) {
+            throw new Error('The selected file changed. Select it again before processing.');
+        }
+        return approved.source;
     }
 
     // VAD Metrics Handlers (non-persistent; for QA/devtools)
@@ -463,7 +511,11 @@ class IPCHandlers {
         return { success: true, canceled: !!pending?.size };
     }
 
-    async handleTranscribeFile(event, filePath, signal) {
+    _transcriptionSettings(overrides) {
+        return transcriptionSettings(config.getSimplified(), overrides, () => this.transcriptionService.getAvailableModels());
+    }
+
+    async handleTranscribeFile(event, filePath, signal, options = {}) {
         console.log('🎬 IPC: handleTranscribeFile called');
         console.log(`📁 File path: ${filePath}`);
         
@@ -475,8 +527,7 @@ class IPCHandlers {
             console.log('✅ IPC: File validation passed');
 
             // Get current configuration
-            const currentConfig = config.getSimplified();
-            console.log('⚙️ IPC: Current config:', currentConfig);
+            const currentConfig = this._transcriptionSettings(options?.processingOptions);
 
             // Check if local Whisper is available
             const isAvailable = this.transcriptionService.isAvailable();
@@ -488,11 +539,11 @@ class IPCHandlers {
             }
 
             // Set up transcription service with current config
-            if (currentConfig.model) {
+            if (isStandardModel(currentConfig.model) && !options?.processingOptions) {
                 console.log(`🎯 IPC: Setting model to: ${currentConfig.model}`);
                 this.transcriptionService.setModel(currentConfig.model);
             }
-            if (currentConfig.language) {
+            if (currentConfig.language && !options?.processingOptions) {
                 console.log(`🌍 IPC: Setting language to: ${currentConfig.language}`);
                 this.transcriptionService.setLanguage(currentConfig.language);
             }
@@ -504,33 +555,16 @@ class IPCHandlers {
 
             try {
                 if (signal?.aborted) throw new Error('Transcription canceled');
-                // Send progress update
-                console.log('📡 IPC: Sending progress update - processing');
-                event.sender.send('transcription:progress', { 
-                    status: 'processing', 
-                    message: 'Processing with local Whisper...' 
-                });
-
-                // Transcribe the file
-                console.log('🎤 IPC: Starting transcription...');
-                const transcriptionOptions = {
-                    signal,
-                    threads: currentConfig.threads || 4,
-                    translate: currentConfig.translate || false,
-                    useGpu: currentConfig.useGpu !== undefined ? currentConfig.useGpu : true,
-                    flashAttn: currentConfig.flashAttn !== undefined ? currentConfig.flashAttn : true,
-                    gpuDevice: currentConfig.gpuDevice || 0
+                let completed = 0;
+                const onProgress = (value, stage = 'decode', detail = '') => {
+                    if (signal?.aborted || event.sender.isDestroyed?.() || !Number.isFinite(value)) return;
+                    completed = Math.min(99, Math.max(completed, value));
+                    event.sender.send('transcription:progress', {
+                        status: 'processing', stage, detail, percentage: completed
+                    });
                 };
-                
-                // Always pass both the useInitialPrompt flag and initialPrompt
-                transcriptionOptions.useInitialPrompt = currentConfig.useInitialPrompt;
-                if (currentConfig.initialPrompt) {
-                    transcriptionOptions.initialPrompt = currentConfig.initialPrompt;
-                    console.log(`🔤 IPC: Initial prompt ${currentConfig.useInitialPrompt ? 'ENABLED' : 'DISABLED'} (${currentConfig.initialPrompt.length} chars)`);
-                }
-                
-                console.log('🎤 IPC: Transcription options:', transcriptionOptions);
-                
+                onProgress(0, 'prepare');
+                const transcriptionOptions = { ...currentConfig, signal, onProgress };
                 const result = await this.transcriptionService.transcribeFile(tempFilePath, transcriptionOptions);
                 console.log('🎤 IPC: Transcription result:', {
                     success: result.success,
@@ -554,11 +588,14 @@ class IPCHandlers {
                     audioFilePath: filePath
                 };
 
+                if (!finalResult.partial) onProgress(99, 'save');
                 let entry;
                 try {
                     entry = await this.transcriptionStoreService.store(result.text, {
                         sourceFile: path.basename(filePath),
                         audioFilePath: filePath,
+                        settings: currentConfig,
+                        segments: finalResult.segments,
                         language: result.language,
                         duration: result.duration,
                         audioDurationSeconds: result.audioDurationSeconds,
@@ -633,7 +670,7 @@ class IPCHandlers {
     async handleTranscribeAudio(event, audioData, prompt = null, options = {}, signal) {
         try {
             // Get current configuration
-            const currentConfig = config.getSimplified();
+            const currentConfig = this._transcriptionSettings(options?.processingOptions);
 
             // Check if local Whisper is available
             if (!this.transcriptionService.isAvailable()) {
@@ -641,10 +678,10 @@ class IPCHandlers {
             }
 
             // Set up transcription service with current config
-            if (currentConfig.model) {
+            if (isStandardModel(currentConfig.model) && !options?.processingOptions) {
                 this.transcriptionService.setModel(currentConfig.model);
             }
-            if (currentConfig.language) {
+            if (currentConfig.language && !options?.processingOptions) {
                 this.transcriptionService.setLanguage(currentConfig.language);
             }
 
@@ -664,30 +701,9 @@ class IPCHandlers {
                 throw new Error('Invalid audio data format');
             }
 
-            // Prepare transcription options
-            const transcriptionOptions = {
-                signal,
-                persistSourceAudio: !(options && typeof options === 'object' && options.skipStore === true),
-                threads: currentConfig.threads || 4,
-                translate: currentConfig.translate || false,
-                useGpu: currentConfig.useGpu !== undefined ? currentConfig.useGpu : true,
-                flashAttn: currentConfig.flashAttn !== undefined ? currentConfig.flashAttn : true,
-                gpuDevice: currentConfig.gpuDevice || 0
-            };
-            
-            transcriptionOptions.useInitialPrompt = currentConfig.useInitialPrompt;
-            if (currentConfig.initialPrompt) {
-                transcriptionOptions.initialPrompt = currentConfig.initialPrompt;
-                console.log(`🔤 IPC: Initial prompt ${currentConfig.useInitialPrompt ? 'ENABLED' : 'DISABLED'} (${currentConfig.initialPrompt.length} chars)`);
-            }
-            
-            if (prompt && prompt.trim()) {
-                transcriptionOptions.contextPrompt = prompt.trim();
-                console.log(`📝 IPC: Context prompt provided (${prompt.trim().length} chars): "${prompt.trim().substring(0, 100)}..."`);
-            }
-            
-            // Transcribe the audio buffer
-            const skipStore = !!(options && typeof options === 'object' && options.skipStore === true);
+            const skipStore = options?.skipStore === true;
+            const transcriptionOptions = { ...currentConfig, signal, persistSourceAudio: !skipStore };
+            if (prompt && typeof prompt === 'string') transcriptionOptions.contextPrompt = prompt.trim();
             const result = await this.transcriptionService.transcribeBuffer(
                 audioBuffer,
                 transcriptionOptions
@@ -700,6 +716,9 @@ class IPCHandlers {
             if (!skipStore) {
                 try {
                     const entry = await this.transcriptionStoreService.store(result.text, {
+                        recordingAudio: audioBuffer,
+                        settings: currentConfig,
+                        segments: result.segments,
                         language: result.language,
                         duration: result.duration,
                         audioDurationSeconds: result.audioDurationSeconds,
@@ -786,6 +805,8 @@ class IPCHandlers {
             audioDurationSeconds: result.audioDurationSeconds,
             processingDurationMs: result.processingDurationMs,
             model: result.model,
+            segments: result.segments,
+            expectedPrimaryVersionId: entry.primaryVersionId || 'original',
             status: partial ? 'partial' : 'complete',
             partial,
             issues,
@@ -819,8 +840,9 @@ class IPCHandlers {
     }
 
     async finalizeResumeJobIfUnreferenced(resumeId, historyId) {
-        const stillReferenced = this.transcriptionStoreService.list().some(entry =>
-            entry.id !== historyId && entry.resumeId === resumeId);
+        const stillReferenced = this.transcriptionStoreService.referencesResumeJob
+            ? this.transcriptionStoreService.referencesResumeJob(resumeId, historyId)
+            : this.transcriptionStoreService.list().some(entry => entry.id !== historyId && entry.resumeId === resumeId);
         if (stillReferenced) return false;
         await this.transcriptionService.finalizeTranscription(resumeId);
         return true;
@@ -1242,9 +1264,110 @@ class IPCHandlers {
 
     // Transcription Store Handlers
 
+    _previewOffset(offsetSeconds = 0) {
+        if (typeof offsetSeconds !== 'number' || !Number.isFinite(offsetSeconds) ||
+            offsetSeconds < 0 || offsetSeconds > 7 * 24 * 3600) {
+            throw new Error('Invalid preview offset');
+        }
+        return offsetSeconds;
+    }
+
+    async _runAudioPreview(event, filePath, settings, offsetSeconds, signal) {
+        const workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whisper-preview-'));
+        try {
+            const clip = path.join(workspace, 'preview.wav');
+            event.sender.send('transcription:progress', { status: 'processing', message: 'Preparing 30-second preview…' });
+            await sliceAudio(filePath, offsetSeconds, 30, clip, signal);
+            const info = await fs.promises.stat(clip);
+            if (info.size < 160) throw new Error('No audio at the selected preview offset');
+            const result = await this.transcriptionService.transcribeFile(clip, { ...settings, signal, persistSourceAudio: false });
+            if (signal?.aborted) return { success: false, canceled: true };
+            return { ...result, success: true, preview: true, offsetSeconds, settings };
+        } finally {
+            await fs.promises.rm(workspace, { recursive: true, force: true });
+        }
+    }
+
+    async handlePreviewFile(event, { filePath, settings = {}, offsetSeconds } = {}, signal) {
+        this._assertTrustedRenderer(event);
+        const source = this._requireSelectedAudio(filePath);
+        const offset = this._previewOffset(offsetSeconds);
+        const processing = this._transcriptionSettings(settings);
+        await this.fileService.validateFile(source);
+        return this._runAudioPreview(event, source, processing, offset, signal);
+    }
+
+    async handleReprocessTranscription(event, { id, settings = {}, preview = false, offsetSeconds } = {}, signal) {
+        this._assertTrustedRenderer(event);
+        if (!this._validateNotesId(id) || typeof preview !== 'boolean') throw new Error('Invalid reprocessing request');
+        const processing = this._transcriptionSettings(settings);
+        const offset = this._previewOffset(offsetSeconds);
+        const saved = await this.transcriptionStoreService.get(id);
+        if (!saved) throw new Error('Transcription was not found');
+        let source = this.transcriptionStoreService.getSourcePath(id);
+        if (source) {
+            await this.fileService.validateFile(source);
+        } else {
+            const resumeId = this.transcriptionStoreService.getSourceResumeId(id);
+            if (!resumeId) throw new Error('The source audio is no longer available');
+            const job = await getResumableJob(resumeId, this.transcriptionService.checkpointRoot);
+            source = job.sourcePath;
+        }
+        if (preview) return this._runAudioPreview(event, source, processing, offset, signal);
+        event.sender.send('transcription:progress', { status: 'processing', message: 'Creating a transcript version…' });
+        const result = await this.transcriptionService.transcribeFile(source, { ...processing, signal });
+        if (signal?.aborted && !result.partial) return { success: false, canceled: true };
+        const version = this.transcriptionStoreService.addVersion(id, result.text, { ...result,
+            settings: processing, model: result.model || processing.model,
+            resumeId: result.partial ? result.resumeId : null
+        });
+        const response = { success: true, version };
+        if (!version.partial && result.resumeId) {
+            try {
+                await this.finalizeResumeJobIfUnreferenced(result.resumeId, id);
+            } catch (error) {
+                response.cleanupPending = true;
+                response.cleanupError = error.message;
+            }
+        }
+        return response;
+    }
+
+    handleSaveTranscriptVersion(event, { id, text, baseVersionId } = {}) {
+        this._assertTrustedRenderer(event);
+        if (!this._validateNotesId(id) || (baseVersionId !== undefined && !this._validateNotesId(baseVersionId)) ||
+            typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 10 * 1024 * 1024) {
+            return { success: false, error: 'Invalid transcript version' };
+        }
+        try {
+            const version = this.transcriptionStoreService.addVersion(id, text, { baseVersionId }, 'edited');
+            return { success: true, version };
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
+    }
+
+    handleSelectTranscriptVersion(event, { id, versionId } = {}) {
+        this._assertTrustedRenderer(event);
+        if (!this._validateNotesId(id) || !this._validateNotesId(versionId)) {
+            return { success: false, error: 'Invalid transcript version' };
+        }
+        try {
+            return { success: true, ...this.transcriptionStoreService.selectVersion(id, versionId) };
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
+    }
+
     async handleTranscriptionsStore(event, { text, metadata } = {}) {
         try {
-            const entry = await this.transcriptionStoreService.store(text, metadata || {});
+            this._assertTrustedRenderer(event);
+            if (typeof text !== 'string' || Buffer.byteLength(text) > 10 * 1024 * 1024) throw new Error('Invalid transcript text');
+            const supplied = metadata && typeof metadata === 'object' ? metadata : {};
+            const safe = Object.fromEntries(['title', 'sourceFile', 'language', 'duration', 'model']
+                .filter(key => ['string', 'number'].includes(typeof supplied[key]))
+                .map(key => [key, supplied[key]]));
+            const entry = await this.transcriptionStoreService.store(text, safe);
             return { success: true, entry };
         } catch (error) {
             console.error('Error storing transcription:', error);
@@ -1264,8 +1387,20 @@ class IPCHandlers {
 
     async handleTranscriptionsGet(event, { id } = {}) {
         try {
+            this._assertTrustedRenderer(event);
+            if (!this._validateNotesId(id)) return { entry: null, text: '' };
             const result = await this.transcriptionStoreService.get(id);
-            return result || { entry: null, text: '' };
+            if (!result) return { entry: null, text: '' };
+            if (!this.transcriptionStoreService.getVersions) return result;
+            const sourcePath = this.transcriptionStoreService.getSourcePath(id);
+            const resumeId = this.transcriptionStoreService.getSourceResumeId(id);
+            const savedCheckpoint = resumeId && fs.existsSync(path.join(this.transcriptionService.checkpointRoot, resumeId, 'source.audio'));
+            return {
+                ...result,
+                entry: { ...result.entry, audioFilePath: sourcePath || '' },
+                versions: this.transcriptionStoreService.getVersions(id),
+                canReprocess: !!(sourcePath || savedCheckpoint)
+            };
         } catch (error) {
             console.error('Error getting transcription:', error);
             return { entry: null, text: '' };
@@ -1295,9 +1430,10 @@ class IPCHandlers {
             const saved = await this.transcriptionStoreService.get(id);
             const deleted = await this.transcriptionStoreService.delete(id);
             if (!deleted) return { success: false };
-            if (saved?.entry?.resumeId && this.transcriptionService.finalizeTranscription) {
+            const resumeIds = new Set([saved?.entry?.resumeId, ...(saved?.entry?.resumeIds || [])].filter(Boolean));
+            if (resumeIds.size && this.transcriptionService.finalizeTranscription) {
                 try {
-                    await this.finalizeResumeJobIfUnreferenced(saved.entry.resumeId, id);
+                    for (const resumeId of resumeIds) await this.finalizeResumeJobIfUnreferenced(resumeId, id);
                 } catch (error) {
                     return { success: true, cleanupPending: true, error: error.message };
                 }

@@ -1,3 +1,4 @@
+const { progressRange } = require('./whisper-progress');
 const { execFile } = require('child_process');
 const { createHash, randomBytes } = require('crypto');
 const fs = require('fs');
@@ -131,8 +132,9 @@ async function recoverRepeats(result, file, duration, offset, scratch, options, 
 
     const segments = [];
     const issues = [];
+    options.onProgress?.(100, 'retry');
     const retryOptions = {
-        ...options, resetDecoderContext: true, useInitialPrompt: false,
+        ...options, onProgress: undefined, resetDecoderContext: true, useInitialPrompt: false,
         initialPrompt: '', contextPrompt: ''
     };
     const retryAudio = path.join(scratch, 'retry.wav');
@@ -388,8 +390,9 @@ async function transcribeChunks(filePath, options, transcribe, directory, bounda
             const end = boundaries[index];
             const length = end - start;
             const checkpoint = path.join(directory, `${index - 1}.json`);
-            let chunk = null;
-            chunk = await readCheckpoint(checkpoint, resumeId, start, end);
+            const onProgress = progressRange(options.onProgress, start, end, duration);
+            let chunk = await readCheckpoint(checkpoint, resumeId, start, end);
+            if (chunk) onProgress?.(100, 'cached');
 
             if (!chunk) {
                 if (options.signal?.aborted) {
@@ -400,8 +403,9 @@ async function transcribeChunks(filePath, options, transcribe, directory, bounda
                 try {
                     const audio = path.join(scratch, 'chunk.wav');
                     await sliceAudio(filePath, start, length, audio, options.signal);
-                    const raw = await transcribe(audio, options);
-                    const result = await recoverRepeats(raw, audio, length, start, scratch, options, transcribe);
+                    const chunkOptions = { ...options, onProgress };
+                    const raw = await transcribe(audio, chunkOptions);
+                    const result = await recoverRepeats(raw, audio, length, start, scratch, chunkOptions, transcribe);
                     if (!validSegments(result)) throw new Error(`Invalid transcription segments at ${start}s`);
                     chunk = {
                         schemaVersion: checkpointSchemaVersion,
@@ -416,6 +420,7 @@ async function transcribeChunks(filePath, options, transcribe, directory, bounda
                         issues: result.issues || []
                     };
                     await atomicWrite(checkpoint, JSON.stringify(chunk));
+                    onProgress?.(100, 'decode');
                 } catch (error) {
                     const canceled = isCanceled(error, options.signal);
                     const issue = {
@@ -460,7 +465,7 @@ async function transcribeChunks(filePath, options, transcribe, directory, bounda
 async function transcribeResumableFile(filePath, options, transcribe, checkpointRoot, decoderIdentity = null,
     retainSourceAudio = true) {
     const startedAt = Date.now();
-    const { signal, ...recognitionOptions } = options;
+    const { signal, onProgress, ...recognitionOptions } = options;
     checkCanceled(signal);
     let info;
     try {
@@ -483,7 +488,7 @@ async function transcribeResumableFile(filePath, options, transcribe, checkpoint
             result.audioDurationSeconds ?? result.audioDuration ?? null, startedAt);
     }
 
-    const decodeOptions = { ...options, preserveDecoderOutput: true };
+    const decodeOptions = { ...recognitionOptions, signal, onProgress, preserveDecoderOutput: true };
     if (duration <= chunkSeconds) {
         let result = await transcribe(filePath, decodeOptions);
         if (!validSegments(result) || !hasDecoderLoop(result.segments)) {
@@ -542,4 +547,4 @@ async function finalizeResumableFile(resumeId, checkpointRoot) {
     await fs.promises.rm(path.join(checkpointRoot, resumeId), { recursive: true, force: true });
 }
 
-module.exports = { finalizeResumableFile, getResumableJob, transcribeResumableFile };
+module.exports = { finalizeResumableFile, getResumableJob, sliceAudio, transcribeResumableFile };

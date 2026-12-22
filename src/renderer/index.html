@@ -713,7 +713,10 @@
                                             <button data-view="ai">AI-студия</button>
                                             <button data-view="notes">Заметки</button>
                                         </nav>
-                                        <div id="studio-message" role="status"></div>
+                                        <div id="studio-activity" class="studio-row">
+                                            <div id="studio-message" role="status"></div>
+                                            <button id="studio-cancel-job" type="button" class="btn-danger" hidden></button>
+                                        </div>
                                         <section data-panel="summary" hidden>
                                         <div id="library-meta-error" class="library-meta-error hidden">
                                             <span class="library-meta-error-icon">⚠️</span>
@@ -835,7 +838,16 @@
                                         <div class="library-detail-text-section" data-panel="text">
                                             <div class="studio-row">
                                                 <span id="studio-source"></span>
-                                                <button id="studio-edit">Открыть в редакторе</button>
+                                                <div class="studio-row">
+                                                    <button id="studio-proofread-toggle" type="button" aria-controls="studio-proofread-panel" aria-expanded="false" hidden>Вычитать в Codex</button>
+                                                    <button id="studio-edit">Открыть в редакторе</button>
+                                                </div>
+                                            </div>
+                                            <div id="studio-proofread-panel" data-proofread="library" hidden>
+                                                <div class="studio-row">
+                                                    <small>В Codex уйдёт только текст основной сохранённой версии. Аудио останется на устройстве.</small>
+                                                    <button id="studio-proofread-submit" class="studio-primary" type="button">Отправить текст в Codex</button>
+                                                </div>
                                             </div>
                                             <audio controls id="studio-audio" preload="metadata" hidden></audio>
                                             <div id="studio-segments"></div>
@@ -866,6 +878,7 @@
                         <div data-proofread="reprocess"></div>
                         <button id="studio-run" class="studio-primary">Создать полную версию</button>
                         <small id="studio-explanation"></small>
+                        <button id="studio-stop-blocker" type="button" class="btn-danger" hidden></button>
                     </div>
                 </aside>
             </div>

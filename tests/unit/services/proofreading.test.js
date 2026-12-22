@@ -36,7 +36,7 @@ test('saves a primary formatted version, leaving original text, timestamps and t
     const { versionId } = await library.proofread(id, options);
     expect(runCodex).toHaveBeenCalledTimes(1);
     expect(runCodex).toHaveBeenCalledWith(expect.stringContaining('мы не меняем'), {
-        model: options.model, effort: options.effort, textOnly: true
+        model: options.model, effort: options.effort, textOnly: true, signal: expect.any(AbortSignal)
     });
     expect(runCodex.mock.calls[0][0]).not.toMatch(/Э-э|\[шум\]|\(смех\)/);
     const reopened = new Store();
@@ -96,7 +96,7 @@ test.each([
     await library.proofread(id, { ...options, ...settings });
     expect(runCodex).toHaveBeenCalledTimes(2);
     const [review, request] = runCodex.mock.calls[1];
-    expect(request).toEqual({ ...settings, textOnly: true });
+    expect(request).toEqual({ ...settings, textOnly: true, signal: runCodex.mock.calls[0][1].signal });
     expect(JSON.parse(review.split('\n').pop())).toEqual({ original: text, candidate });
     expect(store.getVersion(id)).toMatchObject({ kind: 'proofread', text: candidate });
     expect(store.getVersion(id, 'original').text).toBe(text);
@@ -212,7 +212,11 @@ test('retries a rejected passage and publishes only verified edits with exact of
     runCodex.mockResolvedValueOnce(text.replace('15,5', '155'))
         .mockResolvedValueOnce(JSON.stringify({ 0: corrected, 1: second.replace('не ', ''), 2: 'Анна одобрила релиз.' }))
         .mockResolvedValueOnce(JSON.stringify({ 0: 'APPROVE', 1: 'APPROVE', 2: 'REJECT' }));
-    const saved = await library.proofread(id, options);
+    const progress = jest.fn();
+    const saved = await library.proofread(id, options, progress);
+    expect(progress.mock.calls.map(([event]) => event.stage)).toEqual([
+        'Вычитка', 'Повторная вычитка коротких отрывков', 'Сверка коротких отрывков'
+    ]);
     expect(runCodex).toHaveBeenCalledTimes(3);
     const input = call => JSON.parse(runCodex.mock.calls[call][0].split('\n').pop());
     expect(input(1)).toEqual({ 0: first, 1: second, 2: third });
@@ -258,4 +262,86 @@ test('does not make a new version if no retry was verified', async () => {
     runCodex.mockResolvedValueOnce('Проект 22.').mockResolvedValueOnce('invalid response');
     await expect(library.proofread(id, options)).rejects.toThrow('отклонён');
     expect(store.getVersions(id)).toHaveLength(1);
+});
+
+test.each(['edited', 'reviewed', 'proofread', 'reprocessed', 'resumed'])(
+    'manual proofreading uses the saved %s primary and preserves its history', async kind => {
+        const version = store.addVersion(id, 'слова из версии', { baseVersionId: 'original' }, kind, true);
+        runCodex.mockResolvedValueOnce('Слова из версии.');
+        const saved = await library.proofread(id, { ...options, primaryVersionId: version.id });
+        expect(JSON.parse(runCodex.mock.calls[0][0].split('\n').pop())).toBe(version.text);
+        expect(store.getVersion(id)).toMatchObject({
+            id: saved.versionId, baseVersionId: version.id, kind: 'proofread', text: 'Слова из версии.'
+        });
+        expect(store.getVersion(id, version.id)).toEqual(version);
+        expect(store.getVersion(id, 'original')).toMatchObject({ text: original, segments });
+    });
+
+test('manual proofreading supports legacy plain text without an audio source', async () => {
+    const entry = await store.store(original);
+    await library.proofread(entry.id, { ...options, primaryVersionId: 'original' });
+    expect(store.getVersions(entry.id).map(version => version.text)).toEqual([original, cleaned]);
+});
+
+test('never sends a stale primary, invalid request or an incomplete transcript on a manual run', async () => {
+    const version = store.addVersion(id, 'замена', {}, 'edited', true);
+    for (const patch of [
+        { primaryVersionId: 'original' }, { primaryVersionId: '../other' }, { primaryVersionId: null },
+        { versionId: version.id }, { allowRemote: false }
+    ]) {
+        await expect(library.proofread(id, { ...options, primaryVersionId: version.id, ...patch })).rejects.toThrow();
+    }
+    const partial = store.addVersion(id, 'неполная запись', { partial: true }, 'resumed', true);
+    await expect(library.proofread(id, { ...options, primaryVersionId: partial.id })).rejects.toThrow();
+    expect(runCodex).not.toHaveBeenCalled();
+});
+
+test('reports numbered parts and verification without returning transcript content', async () => {
+    const first = 'синтетический текст '.repeat(380).trim() + '.';
+    const last = 'другая строка '.repeat(50).trim();
+    id = (await store.store(first + '\n' + last)).id;
+    const progress = jest.fn();
+    runCodex.mockResolvedValueOnce(first).mockResolvedValueOnce(last.replace('строка', 'строчка')).mockResolvedValueOnce('APPROVE');
+    await library.proofread(id, options, progress);
+    expect(progress.mock.calls.map(([event]) => event)).toEqual([
+        { stage: 'Вычитка', part: 1, total: 2 },
+        { stage: 'Вычитка', part: 2, total: 2 },
+        { stage: 'Сверка смысла и фактов', part: 2, total: 2 }
+    ]);
+});
+
+test('cancel aborts only the requested job and discards a late response before any writes', async () => {
+    let finish;
+    runCodex.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const work = library.proofread(id, options);
+    const signal = runCodex.mock.calls[0][1].signal;
+    expect(library.cancel('different', 'proofread')).toBe(false);
+    expect(library.cancel(id, 'summary')).toBe(false);
+    expect(signal.aborted).toBe(false);
+    expect(library.cancel(id, 'proofread')).toBe(true);
+    expect(signal.aborted).toBe(true);
+    expect(library.cancel(id, 'proofread')).toBe(false);
+    finish(cleaned);
+    await expect(work).resolves.toEqual({ canceled: true });
+    expect(store.getVersions(id)).toHaveLength(1);
+    expect(store.getVersion(id).text).toBe(original);
+    await library.proofread(id, options);
+    expect(store.getVersions(id)).toHaveLength(2);
+});
+
+test('cancellation during the first part skips all subsequent requests', async () => {
+    const entry = await store.store('первый раздел '.repeat(700));
+    runCodex.mockImplementationOnce((prompt, { signal }) => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    const work = library.proofread(entry.id, options);
+    expect(library.cancel(entry.id, 'proofread')).toBe(true);
+    await expect(work).resolves.toEqual({ canceled: true });
+    expect(runCodex).toHaveBeenCalledTimes(1);
+    expect(store.getVersions(entry.id)).toHaveLength(1);
+});
+
+test('refuses malformed cancellation requests', () => {
+    expect(() => library.cancel('../x', 'summary')).toThrow('Invalid');
+    expect(() => library.cancel(id, 'other')).toThrow('Invalid');
 });

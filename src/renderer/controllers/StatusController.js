@@ -47,12 +47,14 @@ export class StatusController {
     }
 
     refreshTranscriptionState() {
+        window.studio?.updateReprocessState?.();
         this.showTranscriptionLoading(Array.from(this.transcriptionOperations).some(operation => operation.loading));
     }
 
     async stopTranscription() {
         if (this.stoppingTranscription) return;
         this.stoppingTranscription = true;
+        window.studio?.updateReprocessState?.();
         const operations = Array.from(this.transcriptionOperations);
         for (const operation of operations) operation.canceled = true;
         this.showTranscriptionStop(true);
@@ -71,6 +73,7 @@ export class StatusController {
             this.showError(error.message);
         } finally {
             this.stoppingTranscription = false;
+            window.studio?.updateReprocessState?.();
             const button = UIHelpers.getElementById('stop-transcription-btn');
             if (button) button.disabled = false;
         }

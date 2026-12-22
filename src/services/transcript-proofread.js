@@ -52,10 +52,11 @@ function checkWords(original, candidate) {
     return null;
 }
 
-async function verifyChanges(original, candidate, settings) {
+async function verifyChanges(original, candidate, settings, report) {
     const reason = checkWords(original, candidate);
     if (reason !== meaningMismatch) return reason;
     const instruction = '\nОтветь ровно одним словом APPROVE, если все изменения допустимы, иначе REJECT.';
+    report('Сверка смысла и фактов');
     const verdict = await runCodex(reviewPrompt + instruction + '\n\n' + JSON.stringify({ original, candidate }), settings);
     return verdict === 'APPROVE' ? null : meaningMismatch;
 }
@@ -83,7 +84,7 @@ function parseReplies(output) {
     return {};
 }
 
-async function retryFragments(text, settings) {
+async function retryFragments(text, settings, report) {
     const originals = [...chunks(text, 550)];
     const request = Object.fromEntries(originals.map((part, i) => [i, removeNoise(part)]));
     const instruction = [
@@ -91,6 +92,7 @@ async function retryFragments(text, settings) {
         'Используй соседние отрывки для контекста. Не перемещай слова между ними. Границы могут быть в середине предложения.',
         'Верни только объект JSON с теми же ключами. Значение каждого ключа — строка с вычитанным текстом этого отрывка.'
     ].join('\n');
+    report('Повторная вычитка коротких отрывков');
     const replies = parseReplies(await runCodex(prompt + '\n' + instruction + '\n\n' + JSON.stringify(request), settings));
     const review = {};
     const results = originals.map((original, i) => {
@@ -101,6 +103,7 @@ async function retryFragments(text, settings) {
     });
     if (Object.keys(review).length) {
         const instruction = '\nОцени каждую пару отдельно. Верни только объект JSON с теми же ключами. Для каждой пары укажи строку APPROVE или REJECT.';
+        report('Сверка коротких отрывков');
         const verdicts = parseReplies(await runCodex(reviewPrompt + instruction + '\n\n' + JSON.stringify(review), settings));
         for (const i of Object.keys(review)) {
             if (verdicts[i] === 'APPROVE') results[i].reason = null;
@@ -109,7 +112,7 @@ async function retryFragments(text, settings) {
     return results;
 }
 
-async function proofreadTranscript(text, options) {
+async function proofreadTranscript(text, options, onProgress, signal) {
     if (!options || typeof options !== 'object' || Array.isArray(options) ||
         options.allowRemote !== true || !validModel(options.model) || !validEffort(options.effort) ||
         Object.keys(options).some(key => !['model', 'effort', 'allowRemote'].includes(key))) {
@@ -117,17 +120,23 @@ async function proofreadTranscript(text, options) {
     }
     const { model, effort } = options;
     if (!/[\p{L}\p{N}]/u.test(removeNoise(text))) throw new Error('После удаления шумов нет текста для вычитки.');
-    const settings = { model, effort, textOnly: true };
+    const settings = { model, effort, textOnly: true, signal };
     const unverified = [];
     let result = '';
     let approved = false;
-    for (const original of chunks(text)) {
+    const parts = [...chunks(text)];
+    for (const [index, original] of parts.entries()) {
         const part = removeNoise(original);
         if (!part) continue;
+        const report = stage => {
+            signal?.throwIfAborted();
+            onProgress?.({ stage, part: index + 1, total: parts.length });
+        };
+        report('Вычитка');
         const candidate = await runCodex(prompt + '\n\n' + JSON.stringify(part), settings);
-        const reason = await verifyChanges(part, candidate, settings);
+        const reason = await verifyChanges(part, candidate, settings, report);
         const fragments = reason && original.length > 550
-            ? await retryFragments(original, settings) : [{ original, candidate, reason }];
+            ? await retryFragments(original, settings, report) : [{ original, candidate, reason }];
         for (const fragment of fragments) {
             if (result) result += '\n\n';
             if (fragment.reason) {

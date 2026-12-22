@@ -85,7 +85,9 @@ export class Studio extends StudioLibrary {
         this.profiles = window.studioProfiles = new StudioProfiles();
         this.ai = new StudioAI();
         this.status = app.controllers.status;
-        this.proofreading = new StudioProofreading(library.callJobs);
+        this.proofreading = new StudioProofreading(library.callJobs, (id, options) => {
+            this.enqueueProofread(id, 'library', options);
+        });
         this.proofreadQueue = Promise.resolve();
         this.queue = new StudioQueue(this);
         this.players = [byId('studio-audio'), byId('audio-player')];
@@ -123,6 +125,7 @@ export class Studio extends StudioLibrary {
         byId('studio-toggle').onclick = () => this.inspector(byId('studio-inspector').hidden);
         byId('studio-collapse').onclick = () => this.inspector(false);
         byId('studio-run').onclick = () => this.reprocess();
+        byId('studio-cancel-job').onclick = () => this.cancelCallJob();
         byId('studio-edit').onclick = () => this.switchTab('transcription');
         byId('studio-save-edit').onclick = () => this.saveEdit();
         byId('studio-auto').checked = localStorage.getItem('studio.autoSummary') === 'true';
@@ -182,13 +185,21 @@ export class Studio extends StudioLibrary {
         tab.classList.toggle('live', isRecording);
         tab.textContent = isRecording ? isPaused ? 'Пауза' : 'Идёт запись' : 'Запись';
         this.syncCapture();
+        this.updateReprocessState();
         if (isRecording) this.stopPlayer();
         window.electronAPI.studio?.recording(isRecording, isPaused).catch(error => this.status.showError(error.message));
     }
 
+    busyReason() {
+        if (this.status.stoppingTranscription) return 'Останавливаю расшифровку…';
+        if (this.processing) return 'Создаю версию другого материала…';
+        if (this.app.controllers.recording?.isRecording) return 'Идёт запись аудио.';
+        if (this.status.transcriptionOperations.size) return 'Идёт расшифровка аудио.';
+        return '';
+    }
+
     busy() {
-        return this.status.transcriptionOperations.size > 0 || this.status.stoppingTranscription ||
-            !!this.app.controllers.recording?.isRecording;
+        return !!this.busyReason();
     }
 
     switchTab(tab) {
@@ -218,10 +229,37 @@ export class Studio extends StudioLibrary {
         if (this.tab !== 'upload') this.profiles.setContext(material ? (id ? 'history:' + id : 'upload') : this.tab);
         this.inspector(this.panels[this.tab] && (!material || !!id), false);
         byId('studio-reprocess').hidden = this.tab !== 'library' || !this.material;
-        const disabled = !this.material?.canReprocess || this.processing;
-        byId('studio-run').disabled = !!disabled;
-        byId('studio-explanation').textContent = this.material?.canReprocess ?
-            'Все предыдущие версии сохранятся.' : 'Для повтора нужен исходный файл. Его нет на диске или в библиотеке.';
+        this.updateReprocessState();
+    }
+
+    reprocessBlocker() {
+        const id = this.library.currentEntry?.id;
+        if (!id) return 'Выберите материал в библиотеке.';
+        const job = this.library.callJobs.get(id);
+        if (job) return job.message;
+        const busy = this.busyReason();
+        if (busy) return busy;
+        if (!this.material?.canReprocess) return 'Для повтора нужен исходный файл. Его нет на диске или в библиотеке.';
+        return '';
+    }
+
+    updateReprocessState() {
+        const reason = this.reprocessBlocker();
+        byId('studio-run').disabled = !!reason;
+        byId('studio-explanation').textContent = reason || 'Все предыдущие версии сохранятся.';
+        const stop = byId('studio-stop-blocker');
+        const job = this.library.callJobs.get(this.library.currentEntry?.id);
+        const recording = this.app.controllers.recording;
+        stop.hidden = !this.busy() || !!this.status.stoppingTranscription || !!job?.kind;
+        stop.onclick = null;
+        if (stop.hidden) return;
+        if (recording?.isRecording) {
+            stop.textContent = 'Завершить запись';
+            stop.onclick = () => recording.stopRecording();
+        } else {
+            stop.textContent = 'Остановить расшифровку';
+            stop.onclick = () => this.status.stopTranscription();
+        }
     }
 
     inspector(open, remember = true) {
@@ -268,7 +306,7 @@ export class Studio extends StudioLibrary {
         this.primary = versions.find(v => v.id === entry.primaryVersionId) || versions[0];
         this.library.detailTitle.textContent = displayTitle(entry);
         byId('studio-source').textContent = 'v' + (versions.indexOf(this.primary) + 1) + ' · ' + (versionDescription(this.primary) || 'Основная версия');
-        this.proofreading.showStatus(entry.id);
+        this.proofreading.showStatus(entry.id, this.primary);
         byId('studio-partial').hidden = !entry.partial && !!text.trim();
         byId('studio-partial').textContent = entry.partial ?
             'Расшифровка неполная. Проверьте пропущенные фрагменты перед использованием.' :
@@ -392,7 +430,7 @@ export class Studio extends StudioLibrary {
     }
 
     async useVersion(id, versionId) {
-        if (this.library.callJobs.has(id)) return this.status.updateStatus('Дождитесь завершения обработки материала');
+        if (this.library.callJobs.has(id)) return this.status.updateStatus(this.library.callJobs.get(id).message);
         try {
             const result = await this.api.selectVersion(id, versionId);
             if (!result?.success) throw new Error(result?.error);
@@ -404,15 +442,16 @@ export class Studio extends StudioLibrary {
     }
 
     async reprocess() {
-        const id = this.library.currentEntry?.id;
-        if (!id || this.busy() || this.library.callJobs.has(id)) return this.status.updateStatus('Дождитесь завершения текущей работы');
+        const reason = this.reprocessBlocker();
+        if (reason) return this.status.updateStatus(reason);
+        const id = this.library.currentEntry.id;
         const settings = this.profiles.getOptions();
         const proofread = this.proofreading.snapshot('reprocess');
         const operation = this.status.beginTranscription();
         if (!operation) return;
         this.processing = true;
         this.proofreading.errors.delete(id);
-        this.library.callJobs.set(id, 'Создаю версию…');
+        this.library.callJobs.set(id, { message: 'Создаю версию…' });
         this.library.updateCallActions();
         this.context();
         this.status.updateStatus('Создаю версию…');
@@ -474,26 +513,65 @@ export class Studio extends StudioLibrary {
         this.enqueueProofread(id, source, proofread, finish);
     }
 
+    async cancelCallJob() {
+        const id = this.library.currentEntryId;
+        const job = this.library.callJobs.get(id);
+        if (!job?.kind || job.stopping) return;
+        if (job.queued) {
+            this.library.callJobs.delete(id);
+            this.library.updateCallActions();
+            this.status.updateStatus('Вычитка снята с очереди.');
+            return;
+        }
+        job.stopping = true;
+        this.library.updateCallActions();
+        try {
+            const canceled = await window.electronAPI.calls.cancel(id, job.kind);
+            if (!canceled && this.library.callJobs.get(id) === job) {
+                job.kind = null;
+                job.message = 'Обработка завершается. Отмена уже недоступна.';
+            }
+        } catch (error) {
+            job.stopping = false;
+            this.status.showError('Не удалось отменить обработку. ' + error.message);
+        } finally {
+            if (this.library.callJobs.get(id) === job) this.library.updateCallActions();
+        }
+    }
+
     enqueueProofread(id, source, proofread, finish) {
-        if (!this.proofreading.snapshot(source)) return finish?.();
-        this.setProofreadJob(id, 'В очереди на вычитку…');
+        if (source !== 'library' && !this.proofreading.snapshot(source)) return finish?.();
+        this.proofreading.errors.delete(id);
+        const job = { kind: 'proofread', queued: true, message: 'В очереди на вычитку…' };
+        this.library.callJobs.set(id, job);
+        this.library.updateCallActions();
         this.proofreadQueue = this.proofreadQueue
-            .then(() => this.runProofread(id, source, proofread))
-            .then(finish)
+            .then(async () => {
+                if (this.library.callJobs.get(id) !== job) return;
+                const result = await this.runProofread(id, source, proofread, job);
+                if (!result?.canceled) return finish?.();
+            })
             .catch(error => this.status.showError(error.message));
     }
 
-    setProofreadJob(id, message) {
-        if (message) this.library.callJobs.set(id, message);
-        else this.library.callJobs.delete(id);
-        this.library.updateCallActions();
-    }
-
-    async runProofread(id, source, options) {
+    async runProofread(id, source, options, job) {
+        let unsubscribe;
         try {
-            if (!this.proofreading.snapshot(source)) return;
-            this.setProofreadJob(id, 'Вычитка · ' + options.model + '…');
-            await window.electronAPI.calls.proofread(id, options);
+            if (source !== 'library' && !this.proofreading.snapshot(source)) return;
+            job.queued = false;
+            job.message = 'Вычитка · ' + options.model + '…';
+            this.library.updateCallActions();
+            unsubscribe = window.electronAPI.calls.onProofreadProgress?.(progress => {
+                if (progress.id !== id || job.stopping) return;
+                job.message = progress.message;
+                this.library.updateCallActions();
+                if (this.library.currentEntryId === id && this.tab === 'library') this.status.updateStatus(progress.message);
+            });
+            const result = await window.electronAPI.calls.proofread(id, options);
+            if (result?.canceled) {
+                this.status.updateStatus('Вычитка отменена. Исходник сохранён.');
+                return result;
+            }
             await this.library.search();
             if (this.library.currentEntryId === id) await this.library.showDetail(id);
             this.status.updateStatus('Вычитка готова. Исходник сохранён в «Версиях»');
@@ -503,17 +581,20 @@ export class Studio extends StudioLibrary {
             this.proofreading.errors.set(id, message);
             this.status.showError(message);
         } finally {
-            this.setProofreadJob(id);
+            unsubscribe?.();
+            this.library.callJobs.delete(id);
+            this.library.updateCallActions();
         }
     }
 
     async autoSummary(id) {
         this.status.updateStatus('Создаю саммари…');
-        this.library.callJobs.set(id, 'Создаю саммари…');
+        this.library.callJobs.set(id, { kind: 'summary', message: 'Создаю саммари…' });
         this.library.updateCallActions();
         this.results(this.library.entries);
         try {
-            await window.electronAPI.calls.summarize(id, localStorage.getItem('codex.summary-model') || undefined);
+            const result = await window.electronAPI.calls.summarize(id, localStorage.getItem('codex.summary-model') || undefined);
+            if (result?.canceled) return this.status.updateStatus('Создание саммари отменено.');
             await this.library.search();
             if (this.library.currentEntryId === id) {
                 this.nextView = 'summary';

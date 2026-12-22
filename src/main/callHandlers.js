@@ -124,7 +124,35 @@ function setupCallHandlers(window, startUrl, library) {
     handle('calls:domains', () => library.domains());
     handle('calls:models', () => library.models());
     handle('calls:studio-settings', id => library.studioSettings(id));
-    handle('calls:proofread', (id, options) => library.proofread(id, options));
+    handle('calls:cancel', (id, kind) => library.cancel(id, kind));
+    handle('calls:proofread', async (id, options) => {
+        const started = Date.now();
+        const frame = contents.mainFrame;
+        let timer;
+        const log = message => process.stdout.write('[Studio] ' + new Date().toISOString() + ' ' + message + '\n');
+        const report = ({ stage, part, total }) => {
+            clearInterval(timer);
+            const since = Date.now();
+            const update = () => {
+                const seconds = Math.floor((Date.now() - since) / 1000);
+                const elapsed = seconds ? ' · ждём ответ ' + seconds + ' с' : '';
+                const message = stage + ' · часть ' + part + ' из ' + total + ' · ' + options.model + elapsed;
+                log('Codex ' + message + ' · ' + options.effort);
+                if (!contents.isDestroyed() && trusted(frame)) contents.send('calls:proofread-progress', { id, message });
+            };
+            timer = setInterval(update, 30000);
+            update();
+        };
+        let outcome = 'ошибка';
+        try {
+            const result = await library.proofread(id, options, report);
+            outcome = result.canceled ? 'отменено' : 'версия сохранена';
+            return result;
+        } finally {
+            clearInterval(timer);
+            log('Вычитка Codex · ' + outcome + ' · ' + Math.round((Date.now() - started) / 1000) + ' с');
+        }
+    });
     handle('calls:studio-run', (id, options) => library.studioRun(id, options));
     handle('calls:ask', options => library.ask(options));
     handle('calls:preview', (id, action, domain, context) => library.preview(id, action, domain, context));

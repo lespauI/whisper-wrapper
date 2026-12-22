@@ -26,7 +26,8 @@ beforeEach(() => {
     };
     studio = Object.assign(Object.create(Studio.prototype), {
         library, tab: 'library', queue: { items: [] }, proofreadQueue: Promise.resolve(),
-        proofreading: new StudioProofreading(library.callJobs), autoSummary: jest.fn(),
+        proofreading: new StudioProofreading(library.callJobs, (id, settings) => studio.enqueueProofread(id, 'library', settings)),
+        autoSummary: jest.fn(),
         status: { updateStatus: jest.fn(), showError: jest.fn() }
     });
     controls = studio.proofreading.controls;
@@ -125,7 +126,9 @@ test('shows proofreading failures and still runs a requested summary on the orig
 
 function setupRerun(version) {
     studio.library.currentEntry = studio.library.entries[0];
-    studio.busy = () => false;
+    studio.app = { controllers: { recording: { isRecording: false } } };
+    studio.material = { canReprocess: true };
+    studio.status.transcriptionOperations = new Set();
     studio.context = jest.fn();
     studio.profiles = { getOptions: () => ({ model: 'tiny' }) };
     studio.status.beginTranscription = jest.fn().mockReturnValue({});
@@ -255,4 +258,180 @@ test('falls back to plain text without a timed ancestor or with unrelated edits'
     expect(timedSegments(version, [])).toEqual([]);
     expect(timedSegments(version, [version, { id: 'y', baseVersionId: 'x' }])).toEqual([]);
     expect(timedSegments(version, [{ id: 'y', segments: [{ start: 0, end: 1, text: 'другое' }] }])).toEqual([]);
+});
+
+test('manual proofreading opens settings without sending and queues only the confirmed saved version', async () => {
+    const toggle = document.getElementById('studio-proofread-toggle');
+    const submit = document.getElementById('studio-proofread-submit');
+    const panel = document.getElementById('studio-proofread-panel');
+    const { model, effort } = controls.library;
+    const saved = { id: 'v3', text: 'Текст без аудио', kind: 'edited' };
+    studio.library.updateCallActions.mockImplementation(() => studio.proofreading.showStatus(studio.library.currentEntryId));
+    studio.proofreading.showStatus('one', saved);
+    expect(toggle.hidden).toBe(false);
+    toggle.click();
+    await Promise.resolve();
+    expect(panel.hidden).toBe(false);
+    expect(model.value).toBe(defaults.model);
+    expect(effort.value).toBe(defaults.effort);
+    expect(calls.proofread).not.toHaveBeenCalled();
+    model.value = 'gpt-6.2-sol';
+    model.onchange();
+    effort.value = 'high';
+    effort.onchange();
+    submit.click();
+    submit.click();
+    expect(panel.hidden).toBe(true);
+    expect(toggle.disabled).toBe(true);
+    expect(controls.upload.checkbox.checked).toBe(false);
+    studio.library.currentEntryId = 'two';
+    studio.proofreading.showStatus('two', { id: 'other', text: 'Другая запись' });
+    await studio.proofreadQueue;
+    expect(calls.proofread).toHaveBeenCalledTimes(1);
+    expect(calls.proofread).toHaveBeenCalledWith('one', {
+        model: 'gpt-6.2-sol', effort: 'high', allowRemote: true, primaryVersionId: 'v3'
+    });
+    expect(studio.library.showDetail).not.toHaveBeenCalled();
+    expect(studio.library.callJobs.size).toBe(0);
+});
+
+test('manual proofreading is unavailable for incomplete text and closes on selection change', () => {
+    const toggle = document.getElementById('studio-proofread-toggle');
+    const submit = document.getElementById('studio-proofread-submit');
+    const saved = { id: 'original', text: 'Речь' };
+    for (const patch of [{ partial: true }, { status: 'partial' }, { text: '  ' }, { id: '' }]) {
+        studio.proofreading.showStatus('one', { ...saved, ...patch });
+        expect(toggle.hidden).toBe(true);
+    }
+    studio.proofreading.showStatus('one', saved);
+    toggle.click();
+    studio.proofreading.showStatus('two');
+    submit.click();
+    expect(toggle.hidden).toBe(true);
+    expect(studio.library.callJobs.size).toBe(0);
+    expect(calls.proofread).not.toHaveBeenCalled();
+});
+
+test('manual retry clears a failed job and refreshes the current transcript on success', async () => {
+    const toggle = document.getElementById('studio-proofread-toggle');
+    const submit = document.getElementById('studio-proofread-submit');
+    studio.library.updateCallActions.mockImplementation(() => studio.proofreading.showStatus('one'));
+    studio.proofreading.showStatus('one', { id: 'original', text: 'Текст' });
+    calls.proofread.mockRejectedValueOnce(new Error('offline'));
+    toggle.click();
+    submit.click();
+    await studio.proofreadQueue;
+    expect(document.getElementById('studio-message').textContent).toContain('offline');
+    expect(toggle.disabled).toBe(false);
+    toggle.click();
+    submit.click();
+    await studio.proofreadQueue;
+    expect(document.getElementById('studio-message').textContent).toBe('');
+    expect(studio.library.showDetail).toHaveBeenCalledWith('one');
+    expect(studio.autoSummary).not.toHaveBeenCalled();
+});
+
+test('a busy material explains the exact job and unlocks after proofreading finishes', async () => {
+    setupRerun({});
+    studio.library.updateCallActions.mockImplementation(() => studio.updateReprocessState());
+    const button = document.getElementById('studio-run');
+    const label = document.getElementById('studio-explanation');
+    let progress, finish;
+    const unsubscribe = jest.fn();
+    calls.onProofreadProgress = callback => { progress = callback; return unsubscribe; };
+    calls.proofread.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    studio.enqueueProofread('one', 'library', { ...defaults, primaryVersionId: 'original' });
+    expect(button.disabled).toBe(true);
+    expect(label.textContent).toMatch(/В очереди/);
+    await Promise.resolve();
+    const message = 'Сверка смысла и фактов · часть 2 из 3 · gpt-6-luna · ждём ответ 30 с';
+    progress({ id: 'one', message });
+    progress({ id: 'two', message: 'other' });
+    expect(label.textContent).toBe(message);
+    await studio.reprocess();
+    expect(studio.status.updateStatus).toHaveBeenLastCalledWith(message);
+    expect(studio.api.reprocess).not.toHaveBeenCalled();
+    studio.library.currentEntry = studio.library.entries[1];
+    studio.updateReprocessState();
+    expect(button.disabled).toBe(false);
+    studio.library.currentEntry = studio.library.entries[0];
+    finish();
+    await studio.proofreadQueue;
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(button.disabled).toBe(false);
+    expect(label.textContent).toMatch(/сохранятся/);
+});
+
+test('rerun controls distinguish recording, transcription, stopping and missing audio', () => {
+    setupRerun({});
+    const stop = document.getElementById('studio-stop-blocker');
+    studio.status.stopTranscription = jest.fn();
+    studio.app.controllers.recording.isRecording = true;
+    studio.app.controllers.recording.stopRecording = jest.fn();
+    studio.updateReprocessState();
+    expect(stop.textContent).toBe('Завершить запись');
+    stop.click();
+    expect(studio.app.controllers.recording.stopRecording).toHaveBeenCalledTimes(1);
+    expect(studio.status.stopTranscription).not.toHaveBeenCalled();
+    expect(studio.reprocessBlocker()).toContain('запись аудио');
+    studio.app.controllers.recording.isRecording = false;
+    studio.status.transcriptionOperations.add({});
+    studio.updateReprocessState();
+    expect(stop.textContent).toBe('Остановить расшифровку');
+    stop.click();
+    expect(studio.status.stopTranscription).toHaveBeenCalledTimes(1);
+    expect(studio.reprocessBlocker()).toContain('расшифровка аудио');
+    studio.status.stoppingTranscription = true;
+    studio.updateReprocessState();
+    expect(stop.hidden).toBe(true);
+    expect(studio.reprocessBlocker()).toContain('Останавливаю');
+    studio.status.stoppingTranscription = false;
+    studio.status.transcriptionOperations.clear();
+    studio.material.canReprocess = false;
+    expect(studio.reprocessBlocker()).toContain('исходный файл');
+});
+
+test('canceling an active proofread releases the UI without starting an automatic summary', async () => {
+    setupRerun({});
+    studio.library.updateCallActions.mockImplementation(() => {
+        studio.proofreading.showStatus('one');
+        studio.updateReprocessState();
+    });
+    controls.record.checkbox.click();
+    let finish;
+    calls.cancel = jest.fn().mockResolvedValue(true);
+    calls.proofread.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await studio.completed('one', 'record', { proofread: defaults, summaryRequested: true });
+    const cancel = document.getElementById('studio-cancel-job');
+    expect(cancel.hidden).toBe(false);
+    expect(cancel.textContent).toBe('Отменить вычитку');
+    await studio.cancelCallJob();
+    await studio.cancelCallJob();
+    expect(calls.cancel).toHaveBeenCalledTimes(1);
+    expect(calls.cancel).toHaveBeenCalledWith('one', 'proofread');
+    expect(cancel.disabled).toBe(true);
+    finish({ canceled: true });
+    await studio.proofreadQueue;
+    expect(studio.library.callJobs.size).toBe(0);
+    expect(cancel.hidden).toBe(true);
+    expect(document.getElementById('studio-run').disabled).toBe(false);
+    expect(studio.autoSummary).not.toHaveBeenCalled();
+    expect(studio.status.showError).not.toHaveBeenCalled();
+});
+
+test('a queued job can be canceled and replaced without sending the old text or canceling another call', async () => {
+    let finish;
+    calls.proofread.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    calls.cancel = jest.fn();
+    studio.enqueueProofread('two', 'library', { ...defaults, primaryVersionId: 'original' });
+    studio.enqueueProofread('one', 'library', { ...defaults, primaryVersionId: 'old' });
+    await studio.cancelCallJob();
+    expect(studio.library.callJobs.has('one')).toBe(false);
+    expect(studio.library.callJobs.has('two')).toBe(true);
+    studio.enqueueProofread('one', 'library', { ...defaults, primaryVersionId: 'new' });
+    finish();
+    await studio.proofreadQueue;
+    expect(calls.cancel).not.toHaveBeenCalled();
+    expect(calls.proofread.mock.calls.map(([id, options]) => [id, options.primaryVersionId]))
+        .toEqual([['two', 'original'], ['one', 'new']]);
 });

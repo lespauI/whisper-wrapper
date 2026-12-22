@@ -138,7 +138,7 @@ export class StudioLibrary {
             item.dataset.id = entry.id;
             item.className = 'library-result-item';
             item.classList.toggle('active', this.library.currentEntryId === entry.id);
-            const state = this.library.callJobs.get(entry.id) || (entry.partial ? 'Не завершено' :
+            const state = this.library.callJobs.get(entry.id)?.message || (entry.partial ? 'Не завершено' :
                 entry.knowledge ? 'В базе' : entry.summary ? 'С итогами' : '');
             const time = date.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
             item.append(el('span', (meta.star ? '★ ' : '') + displayTitle(entry), 'library-result-title'),

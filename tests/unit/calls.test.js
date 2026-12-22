@@ -186,6 +186,8 @@ it('limits loopback and call IPC to the main page and requires user activation f
         session: { setDisplayMediaRequestHandler: callback => { capture = callback; } } };
     setupCallHandlers({ webContents }, 'http://localhost:3000', {});
     const watch = ipcMain.handle.mock.calls.find(([key]) => key === 'calls:watch')[1];
+    const cancel = ipcMain.handle.mock.calls.find(([key]) => key === 'calls:cancel')[1];
+    expect(() => cancel({ senderFrame: { ...frame } }, 'tx', 'proofread')).toThrow('Untrusted');
     expect(() => watch({ senderFrame: { ...frame } }, true)).toThrow('Untrusted');
     expect(() => watch({ senderFrame: frame }, 'true')).toThrow('Invalid');
     watch({ senderFrame: frame }, false);
@@ -227,6 +229,28 @@ describe('Codex library', () => {
                 content: '1: ---\n2: {}\n3: ---\n4: # Weekly\n5: ## 2025-12-01\n6: Previous call'
             };
         });
+    });
+
+    it.each(['summary', 'knowledge'])('aborts %s generation before committing results', async kind => {
+        runCodex.mockImplementationOnce(async (input, { signal }) => {
+            expect(service.cancel('tx', kind)).toBe(true);
+            expect(signal.aborted).toBe(true);
+            return JSON.stringify(draft);
+        });
+        const work = kind === 'summary' ? service.summarize('tx') : service.save('tx', 'work');
+        await expect(work).resolves.toEqual({ canceled: true });
+        expect(service.store.saveCallResult).not.toHaveBeenCalled();
+        expect(service.kb).not.toHaveBeenCalledWith('apply', expect.anything());
+    });
+
+    it('does not interrupt a knowledge write once it begins', async () => {
+        runCodex.mockResolvedValueOnce(JSON.stringify(draft));
+        service.apply = jest.fn(async () => {
+            expect(service.cancel('tx', 'knowledge')).toBe(false);
+        });
+        const result = await service.save('tx', 'work');
+        expect(result.entry.knowledge).toBeDefined();
+        expect(service.apply).toHaveBeenCalledTimes(1);
     });
 
     it('defaults to Sol regardless of catalog order and availability, respecting explicit settings', async () => {
@@ -360,8 +384,8 @@ describe('Codex library', () => {
             .mockResolvedValueOnce(JSON.stringify(draft));
         await service.summarize('tx', 'fast');
         await service.save('tx', 'work', 'Monday', 'deep');
-        expect(runCodex).toHaveBeenNthCalledWith(1, summary, { model: 'fast', quick: true });
-        expect(runCodex).toHaveBeenNthCalledWith(2, knowledge, { model: 'deep', cwd: service.root });
+        expect(runCodex).toHaveBeenNthCalledWith(1, summary, { model: 'fast', quick: true, signal: expect.any(AbortSignal) });
+        expect(runCodex).toHaveBeenNthCalledWith(2, knowledge, { model: 'deep', cwd: service.root, signal: expect.any(AbortSignal) });
     });
 
     it('keeps the saved path and indexes the vault even when the library cannot be updated', async () => {
@@ -579,4 +603,38 @@ it('lists selectable models from the CLI in priority order', async () => {
     expect(await listCodexModels()).toEqual(['alpha', 'beta']);
     execFile.mockImplementationOnce((cmd, args, options, done) => done(null, 'bad'));
     await expect(listCodexModels()).rejects.toThrow('no selectable models');
+});
+
+it('reports Codex waits only to the trusted window and stops the timer after an error', async () => {
+    jest.useFakeTimers();
+    const { invoke, library, window, frame } = await detectMeeting();
+    invoke('watch', false);
+    window.webContents.send.mockClear();
+    const log = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+    try {
+        let fail;
+        library.proofread = jest.fn((id, options, report) => {
+            report({ stage: 'Вычитка', part: 1, total: 3 });
+            return new Promise((resolve, reject) => { fail = reject; });
+        });
+        const job = invoke('proofread', 'one', { model: 'gpt-6-luna', effort: 'xhigh' });
+        const message = 'Вычитка · часть 1 из 3 · gpt-6-luna';
+        expect(window.webContents.send).toHaveBeenCalledWith('calls:proofread-progress', { id: 'one', message });
+        jest.advanceTimersByTime(30000);
+        expect(window.webContents.send).toHaveBeenLastCalledWith('calls:proofread-progress', {
+            id: 'one', message: message + ' · ждём ответ 30 с'
+        });
+        frame.url = 'https://example.com/';
+        jest.advanceTimersByTime(30000);
+        expect(window.webContents.send).toHaveBeenCalledTimes(2);
+        fail(new Error('private data'));
+        await expect(job).rejects.toThrow('private data');
+        expect(log.mock.calls.flat().join('')).not.toContain('private data');
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('ошибка'));
+        log.mockClear();
+        jest.advanceTimersByTime(60000);
+        expect(log).not.toHaveBeenCalled();
+    } finally {
+        log.mockRestore();
+    }
 });

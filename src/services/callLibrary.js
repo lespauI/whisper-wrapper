@@ -152,7 +152,7 @@ class CallLibrary {
     constructor(store, root = path.join(os.homedir(), 'workspace', 'knowledge')) {
         this.store = store;
         this.root = root;
-        this.pending = new Set();
+        this.pending = new Map();
     }
 
     async kb(...args) {
@@ -179,19 +179,38 @@ class CallLibrary {
         return record;
     }
 
-    async withCall(id, action) {
-        return this.withCallLock(id, async () => action(await this.readCall(id)));
+    async withCall(id, action, kind) {
+        return this.withCallLock(id, async signal => action(await this.readCall(id), signal), kind);
     }
 
-    async withCallLock(id, action) {
+    async withCallLock(id, action, kind) {
         if (typeof id !== 'string' || !safeId.test(id)) throw new Error('Invalid call ID');
         if (this.pending.has(id)) throw new Error('This call is already being processed.');
-        this.pending.add(id);
+        const controller = new AbortController();
+        this.pending.set(id, { controller, kind });
         try {
-            return await action();
+            return await action(controller.signal);
+        } catch (error) {
+            if (controller.signal.aborted) return { canceled: true };
+            throw error;
         } finally {
             this.pending.delete(id);
         }
+    }
+
+    cancel(id, kind) {
+        if (typeof id !== 'string' || !safeId.test(id) || !['proofread', 'summary', 'knowledge'].includes(kind)) {
+            throw new Error('Invalid call operation');
+        }
+        const job = this.pending.get(id);
+        if (job?.kind !== kind || job.controller.signal.aborted) return false;
+        job.controller.abort();
+        return true;
+    }
+
+    beginWrite(id, signal) {
+        signal.throwIfAborted();
+        this.pending.set(id, null);
     }
 
     async models() {
@@ -204,20 +223,27 @@ class CallLibrary {
         }
     }
 
-    async proofread(id, options) {
+    async proofread(id, options, onProgress) {
         if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Проверьте параметры вычитки.');
-        const { versionId, ...settings } = options;
+        const { versionId, primaryVersionId, ...settings } = options;
         const rerun = versionId !== undefined;
-        if (rerun && (typeof versionId !== 'string' || !safeId.test(versionId))) throw new Error('Invalid transcript version ID');
-        return this.withCallLock(id, async () => {
+        const manual = primaryVersionId !== undefined;
+        const requested = manual ? primaryVersionId : versionId;
+        if ((manual && rerun) || (requested !== undefined && (typeof requested !== 'string' || !safeId.test(requested)))) {
+            throw new Error('Invalid transcript version ID');
+        }
+        return this.withCallLock(id, async signal => {
             const primary = this.store.getVersion(id);
+            if (manual && primary?.id !== primaryVersionId) throw new Error('Основная версия уже изменилась.');
             const source = rerun ? this.store.getVersion(id, versionId) : primary;
-            if (!primary || !source || (rerun ? source.id !== versionId || source.kind !== 'reprocessed' : source.id !== 'original') ||
-                source.partial || source.status === 'partial' || typeof source.text !== 'string' || !source.text.trim()) {
+            if (!primary || !source || (rerun && (source.id !== versionId || source.kind !== 'reprocessed')) ||
+                (!manual && !rerun && source.kind !== 'original') || source.partial || source.status === 'partial' ||
+                typeof source.text !== 'string' || !source.text.trim()) {
                 throw new Error('Для вычитки нужен полный исходный текст.');
             }
             if (Buffer.byteLength(source.text) > 10 * 1024 * 1024) throw new Error('Расшифровка слишком большая.');
-            const { text, unverified } = await proofreadTranscript(source.text, settings);
+            const { text, unverified } = await proofreadTranscript(source.text, settings, onProgress, signal);
+            this.beginWrite(id, signal);
             const current = this.store.getVersion(id);
             if (current?.id !== primary.id || current.text !== primary.text) {
                 throw new Error('Основная версия уже изменилась.');
@@ -228,7 +254,7 @@ class CallLibrary {
                 ...source, baseVersionId: source.id, segments: [], settings: { ...source.settings, proofread }
             }, 'proofread', true);
             return { versionId: version.id, unverifiedCount: unverified.length };
-        });
+        }, 'proofread');
     }
 
     async studioSettings(id) {
@@ -391,9 +417,9 @@ class CallLibrary {
     }
 
     summarize(id, model) {
-        return this.withCall(id, async ({ entry, text }) => {
+        return this.withCall(id, async ({ entry, text }, signal) => {
             const prompt = this.summaryPrompt(entry, text);
-            const result = await runCodex(prompt, { model: model ?? config.get('meetingNotes.codexModel'), quick: true });
+            const result = await runCodex(prompt, { model: model ?? config.get('meetingNotes.codexModel'), quick: true, signal });
             const draft = parseCodexJson(result);
             if (typeof draft?.summary !== 'string' || !draft.summary.trim()) throw new Error('Invalid summary. Nothing was saved.');
             const changes = { summary: draft.summary.trim(), metaStatus: 'success', metaError: '' };
@@ -402,13 +428,14 @@ class CallLibrary {
                 if (!title || title.length > 100 || /[\r\n]/.test(title)) throw new Error('Invalid meeting title. Nothing was saved.');
                 changes.title = title;
             }
+            this.beginWrite(id, signal);
             return this.store.saveCallResult(id, text, changes);
-        });
+        }, 'summary');
     }
 
-    async draft(domain, context, text, model) {
+    async draft(domain, context, text, model, signal) {
         const prompt = this.knowledgePrompt(domain, context, text);
-        const result = await runCodex(prompt, { cwd: this.root, model: model ?? config.get('meetingNotes.codexModel') });
+        const result = await runCodex(prompt, { cwd: this.root, model: model ?? config.get('meetingNotes.codexModel'), signal });
         const draft = parseCodexJson(result);
         const fields = [draft?.title, draft?.summary, draft?.section];
         if (!fields.every(value => typeof value === 'string' && value.trim()) ||
@@ -473,11 +500,12 @@ class CallLibrary {
     }
 
     save(id, domain, context = '', model) {
-        return this.withCall(id, async ({ entry, text }) => {
+        return this.withCall(id, async ({ entry, text }, signal) => {
             if (entry.partial || entry.status === 'partial') throw new Error('Resume the partial transcript before saving.');
             if (entry.knowledge) throw new Error('This call is already in the knowledge base.');
             await this.validateDestination(domain, context);
-            const draft = await this.draft(domain, context, text, model);
+            const draft = await this.draft(domain, context, text, model, signal);
+            signal.throwIfAborted();
             const sourceId = 'source-' + hash(id + '\n' + text).slice(0, 20);
             const body = evidence(text, draft.quotes);
             const source = { action: 'create', path: 'sources/' + sourceId + '.md', body, metadata: {
@@ -488,6 +516,7 @@ class CallLibrary {
             const note = await this.reference(domain, sourceId, draft);
             if ((await this.store.get(id))?.text !== text) throw new Error('Transcript changed. Try again.');
             const warnings = [];
+            this.beginWrite(id, signal);
             await this.apply([source, note], warnings);
             const knowledge = { domain, path: note.path, source: source.path };
             let updated = { ...entry, knowledge };
@@ -504,7 +533,7 @@ class CallLibrary {
                 }
             }
             return { entry: updated, warning: warnings.join(' ') };
-        });
+        }, 'knowledge');
     }
 }
 

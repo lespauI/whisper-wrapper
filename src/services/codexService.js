@@ -26,7 +26,8 @@ function listCodexModels() {
     });
 }
 
-async function runCodex(prompt, { model, cwd, timeout = 600000, quick = false, textOnly = false, effort } = {}) {
+async function runCodex(prompt, { model, cwd, timeout = 600000, quick = false, textOnly = false, effort, signal } = {}) {
+    signal?.throwIfAborted();
     const args = ['exec', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--sandbox', 'read-only'];
     const selected = model === undefined || model === '' ? DEFAULT_CODEX_MODEL : model;
     if (!validModel(selected)) throw new Error('Invalid Codex model');
@@ -45,8 +46,9 @@ async function runCodex(prompt, { model, cwd, timeout = 600000, quick = false, t
     args.push('-');
     const directory = cwd || await fs.mkdtemp(path.join(os.tmpdir(), 'whisper-codex-'));
     try {
+        signal?.throwIfAborted();
         return await new Promise((resolve, reject) => {
-            const child = execFile('codex', args, { cwd: directory, timeout, maxBuffer: 16 * 1024 * 1024, env }, (error, stdout) => {
+            const child = execFile('codex', args, { cwd: directory, timeout, signal, maxBuffer: 16 * 1024 * 1024, env }, (error, stdout) => {
                 if (error?.code === 'ENOENT') return reject(new Error('Install Codex CLI and run codex login.'));
                 if (error?.killed) return reject(new Error('Codex timed out. Try again.'));
                 if (error || !stdout.trim()) return reject(new Error('Codex failed. Check codex login status, model and connection.'));

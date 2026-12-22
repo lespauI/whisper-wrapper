@@ -709,10 +709,11 @@ class LibraryController {
     updateCallActions() {
         if (!this.callForm) return;
         const entry = this.currentEntry;
-        const busy = this.callJobs.get(this.currentEntryId);
+        const busy = this.callJobs.get(this.currentEntryId)?.message;
         if (window.studio) {
             window.studio.results(this.entries);
             window.studio.proofreading?.showStatus(this.currentEntryId);
+            window.studio.updateReprocessState?.();
         }
         const partial = entry?.partial || entry?.status === 'partial';
         const disabled = !!busy || !entry || entry.wordCount === 0 || this.loadingModels || !this.summaryModel.value;
@@ -742,7 +743,7 @@ class LibraryController {
             return;
         }
         try {
-            this.callJobs.set(id, 'Загружаю разделы…');
+            this.callJobs.set(id, { message: 'Загружаю разделы…' });
             this.updateCallActions();
             const domains = await window.electronAPI.calls.domains();
             if (this.currentEntryId !== id) return;
@@ -765,13 +766,21 @@ class LibraryController {
         const upload = action === 'save';
         this.closePreview(this.summaryPreview);
         this.closePreview(this.knowledgePreview);
-        this.callJobs.set(id, upload ? 'Codex готовит заметку для базы…' : 'Codex готовит саммари…');
+        this.callJobs.set(id, {
+            kind: upload ? 'knowledge' : 'summary',
+            message: upload ? 'Codex готовит заметку для базы…' : 'Codex готовит саммари…'
+        });
         this.updateCallActions();
         this.setKnowledgeForm(false);
         try {
             const calls = window.electronAPI.calls;
             const result = upload ? await calls.save(id, this.domain.value, this.context.value.trim(), this.knowledgeModel.value || undefined) :
                 { entry: await calls.summarize(id, this.summaryModel.value || undefined) };
+            if (result.canceled || result.entry?.canceled) {
+                this.callMessages.set(id, upload ? 'Загрузка отменена.' : 'Создание саммари отменено.');
+                if (upload && this.currentEntryId === id) this.setKnowledgeForm(true);
+                return;
+            }
             this.callMessages.delete(id);
             if (result.warning) this.callMessages.set(id, result.entry.knowledge.path + ' · ' + result.warning);
             if (this.currentEntryId === id) {
@@ -899,7 +908,7 @@ class LibraryController {
         const statusController = window.whisperApp?.controllers?.status;
         const operation = statusController?.beginTranscription?.();
         if (statusController && !operation) return;
-        this.callJobs.set(entry.id, 'Продолжаю расшифровку…');
+        this.callJobs.set(entry.id, { message: 'Продолжаю расшифровку…' });
         this.updateCallActions();
 
         try {
@@ -937,7 +946,7 @@ class LibraryController {
 
         const id = this.currentEntryId;
         if (this.callJobs.has(id)) return;
-        this.callJobs.set(id, 'Обновляю данные звонка…');
+        this.callJobs.set(id, { message: 'Обновляю данные звонка…' });
         this.updateCallActions();
 
         try {
@@ -994,7 +1003,7 @@ class LibraryController {
         if (!confirm(`Удалить «${title}» вместе с версиями, черновиком и заметками?${audio} Это действие необратимо.`)) return;
 
         try {
-            this.callJobs.set(id, 'Удаляю запись…');
+            this.callJobs.set(id, { message: 'Удаляю запись…' });
             this.updateCallActions();
             if (window.electronAPI.meetingNotes) {
                 await window.electronAPI.meetingNotes.delete(id);

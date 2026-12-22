@@ -242,7 +242,9 @@ body {
 #app [data-proofread] .studio-row label { display: grid; flex: 1 1 165px; gap: 4px; min-width: 0; font-size: 13px; }
 #app [data-proofread] small { display: block; color: var(--sub); line-height: 1.5; }
 #app [data-proofread] [role=status] { color: var(--red); }
-#app #studio-message[data-busy] { color: var(--accent); }
+#app #studio-activity:has([data-busy]) { position: sticky; top: 0; z-index: 2; background: var(--panel); padding: 10px 12px; margin: 10px 0; border: 1px solid var(--edge); border-radius: 10px; }
+#app #studio-message[data-busy] { color: var(--accent); flex: 1 1 210px; margin: 0; }
+#app #studio-cancel-job { white-space: nowrap; }
 #app #upload-progress {
     order: -1;
     position: sticky;

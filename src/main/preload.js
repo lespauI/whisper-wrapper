@@ -29,6 +29,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         domains: () => ipcRenderer.invoke('calls:domains'),
         models: () => ipcRenderer.invoke('calls:models'),
         studioSettings: id => ipcRenderer.invoke('calls:studio-settings', id),
+        cancel: (id, kind) => ipcRenderer.invoke('calls:cancel', id, kind),
+        onProofreadProgress: callback => {
+            const listener = (_, progress) => callback(progress);
+            ipcRenderer.on('calls:proofread-progress', listener);
+            return () => ipcRenderer.removeListener('calls:proofread-progress', listener);
+        },
         proofread: (id, options) => ipcRenderer.invoke('calls:proofread', id, options),
         studioRun: (id, options) => ipcRenderer.invoke('calls:studio-run', id, options),
         ask: options => ipcRenderer.invoke('calls:ask', options),

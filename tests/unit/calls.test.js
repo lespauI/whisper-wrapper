@@ -209,7 +209,7 @@ describe('Codex library', () => {
     let service;
     let record;
     let plan;
-    const draft = { title: 'Release', summary: 'Check the release', section: '## Imported 2026-01-02 Release\n\n### Summary\nDiscussed tests.', quotes: ['нужен тест'] };
+    const draft = { title: 'Release', summary: 'Check the release', section: '## Imported 2026-01-02 Release\n\n### Summary\nDiscussed tests.', passageIds: [1] };
 
     beforeEach(() => {
         record = { entry: { id: 'tx', title: 'Manual title', labels: ['keep'], language: 'ru' }, text: 'Да, нужен тест. Проверим в четверг.' };
@@ -348,7 +348,8 @@ describe('Codex library', () => {
         await expect(service.save('tx', 'work')).rejects.toThrow('already being processed');
         const { entry } = await first;
         expect(entry.knowledge.domain).toBe('work');
-        expect(plan.operations[0].body).toContain('[4, 14)\nнужен тест');
+        expect(plan.operations[0].body).toContain('[0, 15)\nДа, нужен тест.');
+        expect(runCodex).toHaveBeenCalledTimes(1);
         expect(JSON.stringify(plan)).not.toContain(record.text);
         expect(plan.operations[1].metadata.sources).toEqual([plan.operations[0].metadata.id]);
         expect(service.kb.mock.calls.map(args => args[0])).toEqual(['domains', 'plan', 'apply', 'index', 'lint']);
@@ -376,7 +377,11 @@ describe('Codex library', () => {
         const summary = await service.preview('tx', 'summarize');
         const knowledge = await service.preview('tx', 'save', 'work', 'Monday');
         expect(summary).toContain(record.text);
-        expect(knowledge).toContain('Monday');
+        expect(knowledge).toContain('passageIds');
+        expect(JSON.parse(knowledge.split('\n').pop())).toEqual({
+            context: 'Monday',
+            transcript: [{ id: 1, text: 'Да, нужен тест.' }, { id: 2, text: 'Проверим в четверг.' }]
+        });
         expect(runCodex).not.toHaveBeenCalled();
         expect(service.kb.mock.calls).toEqual([['domains']]);
         expect(summary).toContain('two string fields "title" and "summary"');
@@ -413,18 +418,51 @@ describe('Codex library', () => {
 
     it('rejects a transcript split across quotations or note fields', async () => {
         record.text = ' Привет \n мир ';
-        runCodex.mockResolvedValueOnce(JSON.stringify({ ...draft, quotes: ['мир', 'Привет'] }))
-            .mockResolvedValueOnce(JSON.stringify({ ...draft, title: 'Привет', summary: 'мир', quotes: ['мир'] }));
-        await expect(service.save('tx', 'work')).rejects.toThrow('Full transcripts');
+        runCodex.mockResolvedValueOnce(JSON.stringify({ ...draft, passageIds: [2, 1] }))
+            .mockResolvedValueOnce(JSON.stringify({ ...draft, title: 'Привет', summary: 'мир', passageIds: [2] }));
+        await expect(service.save('tx', 'work')).rejects.toThrow('всю расшифровку');
         await expect(service.save('tx', 'work')).rejects.toThrow('Invalid meeting note');
         expect(service.kb).not.toHaveBeenCalledWith('plan', expect.anything(), expect.anything());
     });
 
-    it('counts overlaps once and keeps Unicode offsets for quotations', async () => {
-        record.text = '🎙 abcdefghij!';
-        runCodex.mockResolvedValue(JSON.stringify({ ...draft, quotes: ['abcdefgh', 'cdefghij', 'abcdefgh'] }));
+    it('copies the selected occurrence exactly, even if Codex also rewrites the quote', async () => {
+        record.text = '🎙 Начало.\r\n  Да,  тест!\nНет.\nДа,  тест!\nФинал.';
+        runCodex.mockResolvedValue(JSON.stringify({ ...draft, passageIds: [4, 3, 4], quotes: ['Да тест.'] }));
         await service.save('tx', 'work');
-        expect(plan.operations[0].body).toContain('[2, 10)\nabcdefgh\n\n[4, 12)\ncdefghij');
+        expect(plan.operations[0].body.split('\n\n').slice(1)).toEqual([
+            '[24, 28)\nНет.', '[29, 39)\nДа,  тест!\n'
+        ]);
+        expect(JSON.stringify(plan)).not.toContain('Да тест.');
+    });
+
+    it('offers excerpts for one sentence and never sends indivisible short input', async () => {
+        record.text = 'Да.';
+        await expect(service.save('tx', 'work')).rejects.toThrow('слишком короткий');
+        expect(runCodex).not.toHaveBeenCalled();
+        record.text = '  Тест  завтра.  ';
+        runCodex.mockResolvedValue(JSON.stringify({ ...draft, passageIds: [2] }));
+        await service.save('tx', 'work');
+        expect(plan.operations[0].body).toContain('[8, 15)\nзавтра.');
+    });
+
+    it('bounds long unpunctuated passages without splitting Unicode characters', async () => {
+        record.text = 'а'.repeat(499) + '🎙'.repeat(502);
+        const prompt = await service.preview('tx', 'save', 'work', '');
+        const { transcript } = JSON.parse(prompt.split('\n').pop());
+        expect(transcript.map(part => part.text).join('')).toBe(record.text);
+        expect(transcript.every(part => part.text.length <= 1000)).toBe(true);
+        runCodex.mockResolvedValue(JSON.stringify({ ...draft, passageIds: [2] }));
+        await service.save('tx', 'work');
+        expect(plan.operations[0].body).toContain('[500, 1000)\n' + '🎙'.repeat(500));
+    });
+
+    it('does not apply passage IDs to a changed transcript', async () => {
+        runCodex.mockImplementationOnce(async () => {
+            record.text = 'Другая запись. Новые данные.';
+            return JSON.stringify(draft);
+        });
+        await expect(service.save('tx', 'work')).rejects.toThrow('Transcript changed');
+        expect(service.kb.mock.calls.map(args => args[0])).toEqual(['domains']);
     });
 
     it('rejects mismatched and oversized transcripts before a model request', async () => {
@@ -442,13 +480,15 @@ describe('Codex library', () => {
         await expect(service.save('tx', 'work')).rejects.toThrow('no dated meetings');
     });
 
-    it('does not save invented passages or the entire transcript', async () => {
-        for (const quote of ['invented', record.text]) {
-            runCodex.mockResolvedValue(JSON.stringify({ ...draft, quotes: [quote] }));
-            await expect(service.save('tx', 'work')).rejects.toThrow();
+    it.each([undefined, null, [], '1', ['1'], [1.5], [0], [-1], [1, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9]].map(ids => [ids]))(
+        'rejects invalid passage selection %j before writing', async passageIds => {
+            if (passageIds?.length === 9) record.text = 'Тест. '.repeat(10);
+            runCodex.mockResolvedValue(JSON.stringify({ ...draft, passageIds, quotes: ['invented'] }));
+            await expect(service.save('tx', 'work')).rejects.toThrow('В базу ничего не записано');
+            expect(service.kb.mock.calls.map(args => args[0])).toEqual(['domains']);
+            expect(service.store.saveCallResult).not.toHaveBeenCalled();
         }
-        expect(service.kb.mock.calls.map(args => args[0])).toEqual(['domains', 'domains']);
-    });
+    );
 });
 
 it('rejects invalid results and clears a pending poll on shutdown', async () => {

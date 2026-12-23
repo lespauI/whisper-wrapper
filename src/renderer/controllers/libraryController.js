@@ -698,7 +698,7 @@ class LibraryController {
         try {
             prompt = await window.electronAPI.calls.preview(id, action, domain, context);
         } catch (error) {
-            prompt = error.message;
+            prompt = error.message.replace(/^Error invoking remote method 'calls:preview': Error: /, '');
         }
         if (details.open && this.currentEntryId === id &&
             (!upload || (this.domain.value === domain && this.context.value.trim() === context))) {
@@ -794,7 +794,8 @@ class LibraryController {
             }
             await this.search();
         } catch (error) {
-            this.callMessages.set(id, error.message);
+            const message = error.message.replace(/^Error invoking remote method 'calls:save': Error: /, '');
+            this.callMessages.set(id, message);
             if (upload && this.currentEntryId === id && !this.currentEntry?.knowledge) this.setKnowledgeForm(true);
         } finally {
             this.callJobs.delete(id);

@@ -122,29 +122,49 @@ function verifyFindings(result, sources) {
     });
 }
 
-function evidence(text, quotes) {
-    if (!Array.isArray(quotes) || !quotes.length || quotes.length > 8) throw new Error('Missing or excessive evidence.');
-    const spans = [...new Set(quotes)].map(quote => {
-        if (typeof quote === 'string' && quote.trim() && quote.length <= 1000) {
-            const start = text.indexOf(quote);
-            if (start >= 0) return { start, quote };
+function transcriptPassages(text) {
+    const passages = [];
+    const sentences = new Intl.Segmenter('ru', { granularity: 'sentence' });
+    for (const { segment, index } of sentences.segment(text)) {
+        // Prefer word boundaries. Even 500 supplementary characters fit the 1000 UTF-16 unit limit.
+        for (const part of segment.matchAll(/.{1,500}(?=\s|$)|.{1,500}/gsu)) {
+            const quote = part[0].trim();
+            if (quote) passages.push({ start: index + part.index + part[0].indexOf(quote), quote });
         }
-        throw new Error('Codex returned an unverified quotation. Nothing was saved.');
-    }).sort((a, b) => a.start - b.start);
-    let end = 0;
-    let omitted = false;
+    }
+
+    // A single sentence still needs a selectable excerpt that leaves some text private.
+    if (passages.length === 1) {
+        const { start, quote } = passages[0];
+        let split = 0;
+        for (const { index } of quote.matchAll(/\s+/gu)) {
+            if (Math.abs(index - quote.length / 2) < Math.abs(split - quote.length / 2)) split = index;
+        }
+        if (!split) throw new Error('Текст слишком короткий для отдельной выдержки. В базу ничего не записано.');
+        const rest = quote.slice(split).trimStart();
+        return [{ start, quote: quote.slice(0, split) }, { start: start + quote.length - rest.length, quote: rest }];
+    }
+    return passages;
+}
+
+function evidence(text, passages, ids) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 8 ||
+        ids.some(id => !Number.isInteger(id) || id < 1 || id > passages.length)) {
+        throw new Error('Не удалось проверить номера фрагментов, которые выбрал Codex. В базу ничего не записано. Повторите сохранение.');
+    }
+    const spans = [...new Set(ids)].sort((a, b) => a - b).map(id => passages[id - 1]);
+    if (spans.length === passages.length) {
+        throw new Error('Codex выбрал всю расшифровку. В базу можно добавить только отдельные выдержки. Повторите сохранение.');
+    }
     let cursor = 0;
     let offset = 0;
     const excerpts = spans.map(({ start, quote }) => {
-        if (/\S/.test(text.slice(end, start))) omitted = true;
-        end = Math.max(end, start + quote.length);
         while (cursor < start) {
             cursor += text.codePointAt(cursor) > 0xffff ? 2 : 1;
             offset++;
         }
         return '[' + offset + ', ' + (offset + Array.from(quote).length) + ')\n' + quote;
     });
-    if (!omitted && !/\S/.test(text.slice(end))) throw new Error('Select excerpts only. Full transcripts are not archived.');
     return 'Transcript SHA-256 ' + hash(text) + '\n\n' + excerpts.join('\n\n') + '\n';
 }
 
@@ -389,7 +409,8 @@ class CallLibrary {
         ].join('\n');
     }
 
-    knowledgePrompt(domain, context, text) {
+    knowledgePrompt(domain, context, passages) {
+        const transcript = passages.map(({ quote }, i) => ({ id: i + 1, text: quote }));
         return [
             instructions, 'Read-only drafting step of knowledge-call. The host app performs all writes and indexing.',
             'Read ~/.agents/skills/knowledge-call/SKILL.md and its call-entry template. Follow the vault writing rules.',
@@ -401,10 +422,12 @@ class CallLibrary {
             'Reuse an existing reference ID for a matching meeting series, including a second call with the same team.',
             'Return ONLY JSON with keys existingId (string or null for a new reference), title (English), summary (English),',
             'section (English Markdown starting with ## YYYY-MM-DD or ## Imported YYYY-MM-DD and a subject, then the call-entry sections),',
-            'quotes (1 to 8 short, exact, contiguous transcript substrings in original language, no ellipses, no full transcript).',
+            'passageIds (array of 1 to ' + Math.min(8, passages.length - 1) + ' distinct integer IDs from transcript).',
+            'Select the passages that best support key decisions, actions and claims. Preserve context, including negations and corrections.',
+            'Return only their IDs as evidence. Never copy the transcript into the note or select every passage.',
             'Do not include the Sources section or links. The host attaches verified evidence. Distinguish proposals from decisions.',
             'Today is ' + new Date().toISOString().slice(0, 10) + '. Use imported date unless meeting date confirmed.',
-            JSON.stringify({ context, transcript: text })
+            JSON.stringify({ context, transcript })
         ].join('\n');
     }
 
@@ -413,7 +436,7 @@ class CallLibrary {
         if (action === 'summarize') return this.summaryPrompt(entry, text);
         if (action !== 'save') throw new Error('Invalid call action');
         await this.validateDestination(domain, context);
-        return this.knowledgePrompt(domain, context, text);
+        return this.knowledgePrompt(domain, context, transcriptPassages(text));
     }
 
     summarize(id, model) {
@@ -434,14 +457,16 @@ class CallLibrary {
     }
 
     async draft(domain, context, text, model, signal) {
-        const prompt = this.knowledgePrompt(domain, context, text);
+        const passages = transcriptPassages(text);
+        const prompt = this.knowledgePrompt(domain, context, passages);
         const result = await runCodex(prompt, { cwd: this.root, model: model ?? config.get('meetingNotes.codexModel'), signal });
+        signal.throwIfAborted();
         const draft = parseCodexJson(result);
         const fields = [draft?.title, draft?.summary, draft?.section];
         if (!fields.every(value => typeof value === 'string' && value.trim()) ||
             !/^## (?:Imported )?\d{4}-\d{2}-\d{2}\b/.test(draft.section) || (draft.existingId != null && (typeof draft.existingId !== 'string' || !slug.test(draft.existingId))) ||
             fields.join('').replace(/\s/g, '').includes(text.replace(/\s/g, ''))) throw new Error('Invalid meeting note. Nothing was saved.');
-        return draft;
+        return { draft, body: evidence(text, passages, draft.passageIds) };
     }
 
     async reference(domain, sourceId, draft) {
@@ -504,10 +529,8 @@ class CallLibrary {
             if (entry.partial || entry.status === 'partial') throw new Error('Resume the partial transcript before saving.');
             if (entry.knowledge) throw new Error('This call is already in the knowledge base.');
             await this.validateDestination(domain, context);
-            const draft = await this.draft(domain, context, text, model, signal);
-            signal.throwIfAborted();
+            const { draft, body } = await this.draft(domain, context, text, model, signal);
             const sourceId = 'source-' + hash(id + '\n' + text).slice(0, 20);
-            const body = evidence(text, draft.quotes);
             const source = { action: 'create', path: 'sources/' + sourceId + '.md', body, metadata: {
                 id: sourceId, domain, type: 'source', status: 'active', language: entry.language || 'und',
                 title: draft.title, summary: draft.summary, origin: 'Whisper Wrapper ' + id, source_kind: 'transcript',

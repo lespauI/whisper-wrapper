@@ -77,6 +77,28 @@ it('waits for domain selection, sends only the call id and context, and shows th
     expect(controller.callResult.textContent).toBe('weekly.md');
 });
 
+it('shows the evidence error without the IPC prefix and keeps the selected domain for retry', async () => {
+    await controller.toggleKnowledge();
+    controller.domain.value = 'work';
+    const reason = 'Codex выбрал всю расшифровку. Повторите сохранение.';
+    calls.save.mockRejectedValue(new Error(`Error invoking remote method 'calls:save': Error: ${reason}`));
+    await controller.processCall('save');
+    expect(controller.callResult.textContent).toBe(reason);
+    expect(controller.callForm.classList.contains('hidden')).toBe(false);
+    expect(controller.domain.value).toBe('work');
+});
+
+it('explains why a short transcript cannot provide excerpts in the local preview', async () => {
+    await controller.toggleKnowledge();
+    controller.domain.value = 'work';
+    controller.knowledgePreview.open = true;
+    const reason = 'Текст слишком короткий для отдельной выдержки.';
+    calls.preview.mockRejectedValue(new Error(`Error invoking remote method 'calls:preview': Error: ${reason}`));
+    await controller.previewCall('save');
+    expect(controller.knowledgePreview.querySelector('pre').textContent).toBe(reason);
+    expect(calls.save).not.toHaveBeenCalled();
+});
+
 it('keeps partial calls out of the vault and shows summary errors for retry', async () => {
     await controller.showDetail('partial');
     expect(controller.knowledgeButton.disabled).toBe(true);
